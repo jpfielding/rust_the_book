@@ -23,7 +23,7 @@
         "**/target": true,
         "**/vendor": true,
         "**/third_party": true
-    }
+    },
     // ,
     // "editor.quickSuggestions": {
     //     "other": "off",
@@ -31,4 +31,5 @@
     //     "strings": "off"
     // },
     // "editor.suggestOnTriggerCharacters": false
+    "terminal.integrated.fontSize": 12,
 }
