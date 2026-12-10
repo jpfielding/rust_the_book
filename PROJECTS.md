@@ -39,7 +39,7 @@ This workspace has three kinds of crates:
 | `x_stl_demo` | STL robustness evaluator over timestamped traces | recursive enum AST + `Box`, fold (min/max), `let-else`, `partition_point` | chrono |
 | `x_stl_ast_demo` | same evaluator, lighter design | newtype + operator overloading (`impl Add`), newtypes vs type aliases, `impl Iterator` returns, lazy evaluation | std only |
 | `x_stl_horizon_dichotomy` | past/future window operators as one fold; decidability wavefront | `Option`-as-decidability with `?`, recursive horizon analysis, match guards | std only |
-| `x_stl_leanfm` ([enum](x_stl_leanfm/TUTORIAL.md), [typestate](x_stl_leanfm/TUTORIAL-TYPESTATE.md)) | build-it-yourself minimal online STL + LeanFM state-driven policy switcher (no solution code) | past-time STL, `t_enter` epoch scoping, STL hysteresis guards, strong/weak vacuity, active obligations (`session_next`), `sorry` audits, fork/join child sessions, conformance replay, `PhantomData` typestate | std only |
+| `x_stl_leanfm` ([enum](x_stl_leanfm/TUTORIAL.md), [typestate](x_stl_leanfm/TUTORIAL-TYPESTATE.md)) | build-it-yourself simple past-time STL engine with signal-driven 6-phase aircraft FSA, `PhasePolicySet`, and phased policy shifting (no solution code) | past-time STL, ZOH, `Op::Eq` discrete gates, 6-phase aircraft FSA (`adsbrust`), `Historically` hysteresis guards, `PhasePolicySet`, `RuleGate` / `RuleActivity`, `PolicyHandoff`, `t_enter` epoch clamping, `PhantomData` typestate | std only |
 | `x_stl_rnn` | LSTM trained to approximate an STL monitor | generics with backend trait bounds, tensor ops, training loop, custom PRNG | burn |
 
 ### Unix signals & FFI
