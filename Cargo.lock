@@ -6469,7 +6469,7 @@ name = "x_stl_horizon_dichotomy"
 version = "0.1.0"
 
 [[package]]
-name = "x_stl_leanfm"
+name = "x_stl_phases"
 version = "0.1.0"
 
 [[package]]

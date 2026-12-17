@@ -34,5 +34,5 @@ members = [
     "proj_logscan",
     "proj_orgtree",
     "proj_skill_server", "x_tokio_simd",
-    "x_stl_leanfm",
+    "x_stl_phases",
     ]
