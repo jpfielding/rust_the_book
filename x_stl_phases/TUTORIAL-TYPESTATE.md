@@ -1,4 +1,6 @@
-# x_stl_leanfm — Simple STL Engine with `PhasePolicySet` & Phased Policy Shifting (Compile-Time Typestate Edition)
+# x_stl_phases — Simple STL Engine with `PhasePolicySet` & Phased Policy Shifting (Compile-Time Typestate Edition)
+
+Start with the [streaming pipeline](TUTORIAL-STREAMING.md) to practice switching rules in a three-state FSA before building the aircraft monitor.
 
 > **Two companion tutorials, one domain:**
 > - **This guide (`TUTORIAL-TYPESTATE.md`)** encodes the 6-phase aircraft FSA **into Rust's type system** using zero-sized marker types, `PhantomData<fn() -> S>`, sealed traits (`PhaseState`, `CanTransitionTo`), witness tokens (`GuardProof<From, To>`), and move-consuming transitions (`Monitor<Surface>` → `Monitor<DepartureClimb>`). Illegal transitions become **compile-time errors**—unless explicitly routed through a separate `anomalous_jump_to` escape hatch for untrusted remote telemetry.
@@ -46,7 +48,7 @@ By the end of the 5 milestones, your monitor will:
 ## Ground rules
 
 - **No external crates.** Keep `[dependencies]` empty (`std`-only).
-- **Empty `src/main.rs` means you drive.** Verify every milestone with `cargo test -p x_stl_leanfm`.
+- **Empty `src/main.rs` means you drive.** Verify every milestone with `cargo test -p x_stl_phases`.
 - **Fight for 20+ minutes before opening hints.**
   - **Hint 1 — nudge:** conceptual direction only.
   - **Hint 2 — API pointers:** which `std` types, traits, or compiler features to look up.
@@ -515,7 +517,7 @@ pub fn always_on_standing_count(standing_gates: &BTreeMap<String, RuleGate>) -> 
 3. Why does `FlightMonitor::step(self, frame) -> (Self, StepReport)` return `(Self, StepReport)` by value instead of taking `&mut self`? Compare how ergonomic `let (next, report) = mon.step(frame); mon = next;` is inside a replay loop!
 
 **Definition of done**
-All four test suites pass with identical assertions to `TUTORIAL.md` M5, and `cargo run -p x_stl_leanfm` prints the scripted flight:
+All four test suites pass with identical assertions to `TUTORIAL.md` M5, and `cargo run -p x_stl_phases --bin x_stl_phases` prints the scripted flight:
 1. **Typed `PolicyHandoff`:**
    - Calling `compute_handoff::<DepartureClimb, TerminalApproach>(t, TransitionKind::Nominal, &gates, true)` yields:
      - `retired == ["phase-dep-climb-rate", "phase-dep-speed-cap", "phase-climb-positive-rate"]`
@@ -534,7 +536,7 @@ All four test suites pass with identical assertions to `TUTORIAL.md` M5, and `ca
 4. **Go-around reset & `AnomalousJump` handoff:**
    - **Go-around (`TerminalApproach -> DepartureClimb`):** Entering `DepartureClimb` at `t = 8s` after `baro_rate = -1000` resets `t_enter = 8s` so `phase-dep-climb-rate` starts `WarmingUp`.
    - **Anomalous jump (`Surface -> Cruise`):** Sustained teleport from `Surface` (`t = 0s: 0, 0, 15`) to `Cruise` (`t = 5s, 6s, 8s: 32_000, 0, 440`) routes through `anomalous_jump_to::<Cruise>`, emitting `PolicyHandoff` with `kind == TransitionKind::AnomalousJump`, `retired == ["phase-taxi-speed"]`, `activated == ["phase-cruise-level-hold"]`, `always_on_standing == 2`.
-5. **CLI demo (`cargo run -p x_stl_leanfm`):**
+5. **CLI demo (`cargo run -p x_stl_phases --bin x_stl_phases`):**
    - Runs a full flight (`Surface` → `DepartureClimb` → `EnrouteClimb` → `Cruise` → `EnrouteDescent` → `TerminalApproach` → `GoAround` → `DepartureClimb` → `TerminalApproach` → `Surface`) through `FlightMonitor::step`, printing `SEAMLESS HANDOFF` diffs and active rule evaluations.
 
 <details><summary>Hint 1 — nudge</summary>
@@ -654,7 +656,7 @@ impl FlightMonitor {
 
 ## Stretch goals
 
-1. **Automated `compile_fail` doctests:** Put your typestate core in `src/lib.rs` and write `` ```compile_fail `` doctests proving `Monitor::<Surface>::new(...).transition::<Cruise>(...)` and calling `.go_around(...)` on `Monitor<Cruise>` fail to compile—verified automatically by `cargo test -p x_stl_leanfm --doc`!
+1. **Automated `compile_fail` doctests:** Put your typestate core in `src/lib.rs` and write `` ```compile_fail `` doctests proving `Monitor::<Surface>::new(...).transition::<Cruise>(...)` and calling `.go_around(...)` on `Monitor<Cruise>` fail to compile—verified automatically by `cargo test -p x_stl_phases --doc`!
 2. **Generate the 16 edges with `macro_rules!`:** Write a declarative macro `define_protocol!` that generates all 16 `CanTransitionTo` impls, `FlightMonitor::step` legal-vs-anomalous routing, and `all_phase_policy_sets` from one source of truth so compile-time edges and runtime dispatch can never drift.
 3. **Bounded `History` eviction:** Compute `max_past_horizon` across all `PhaseState::entry_guard()`, `PhaseState::session_rules()`, and standing rules once at startup and prune frames strictly older than `now - max_past_horizon` (keeping the single latest ZOH anchor frame at or before `lo`).
-4. **LeanFM extensions (`VacuityTracker`, `session_next`, `sorry` audits, `McpEpoch`):** Layer on `ActiveOk` / `TestedOk` / `ArmedVacuous` hit tracking, forward countdown obligations (`Pending` → `Fulfilled` | `Expired`), channel schema `sorry` audits (`gs-not-ias`), and a nested typestate `Epoch<Tracking>` for `nav_altitude_mcp`.
+4. **Advanced phase checks (`VacuityTracker`, `session_next`, `sorry` audits, `McpEpoch`):** Layer on `ActiveOk` / `TestedOk` / `ArmedVacuous` hit tracking, forward countdown obligations (`Pending` → `Fulfilled` | `Expired`), channel schema `sorry` audits (`gs-not-ias`), and a nested typestate `Epoch<Tracking>` for `nav_altitude_mcp`.

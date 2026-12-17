@@ -1,10 +1,12 @@
-# x_stl_leanfm — Simple STL Engine with `PhasePolicySet` & Phased Policy Shifting (Runtime Enum Edition)
+# x_stl_phases — Simple STL Engine with `PhasePolicySet` & Phased Policy Shifting (Runtime Enum Edition)
+
+Start with the [streaming pipeline](TUTORIAL-STREAMING.md) to practice switching rules in a three-state FSA before building the aircraft monitor.
 
 > **Two companion tutorials, one domain:**
 > - **This guide (`TUTORIAL.md`)** builds the engine around a **runtime `enum` FSA** (`PhaseAutomaton` + `PolicyEngine`), where states, transition policies, `PhasePolicySet`s, and `PolicyHandoff`s are plain data you can inspect, reconfigure, and query dynamically.
 > - **Companion ([`TUTORIAL-TYPESTATE.md`](TUTORIAL-TYPESTATE.md))** builds the exact same 6-phase aircraft monitor around **compile-time phantom-type typestates** (`Monitor<Surface>`, `Monitor<DepartureClimb>`, …), where legal edges are checked by `rustc` via `CanTransitionTo` and guarded by unforgeable `GuardProof` tokens.
 >
-> Work directly in `src/main.rs` (driven by `cargo test -p x_stl_leanfm`), or put Milestone 1's shared STL core in `src/stl.rs` and run both editions side by side as `src/bin/runtime.rs` and `src/bin/typestate.rs`.
+> Work directly in `src/main.rs` (driven by `cargo test -p x_stl_phases`), or put Milestone 1's shared STL core in `src/stl.rs` and run both editions side by side as `src/bin/runtime.rs` and `src/bin/typestate.rs`.
 
 ---
 
@@ -27,7 +29,7 @@ By the end of the 5 milestones, your engine will:
 2. Run a signal-driven 6-phase aircraft FSA (`PhaseAutomaton`) that shifts states using STL guard policies and stamps `flight_phase_id` / `flight_phase_prev_id` onto the trace.
 3. Debounce phase shifts with `Historically[0, W]` hysteresis guards so single-tick sensor glitches arm a pending transition without shifting prematurely.
 4. Classify standing rules statically by inspecting their AST (`RuleGate`: `Always`, `Phases`, `Conditional`), assemble each phase's **`PhasePolicySet`**, and compute per-tick **`RuleActivity`** (`Live`, `Armed`, `Dormant`).
-5. Execute **phased policy shifting (`PolicyHandoff`)** on every transition—retiring outgoing rules, activating incoming rules with `t_enter` clamping, pausing outgoing session checks while a transition is arming, and printing a full flight timeline via `cargo run -p x_stl_leanfm`.
+5. Execute **phased policy shifting (`PolicyHandoff`)** on every transition—retiring outgoing rules, activating incoming rules with `t_enter` clamping, pausing outgoing session checks while a transition is arming, and printing a full flight timeline via `cargo run -p x_stl_phases --bin x_stl_phases`.
 
 ---
 
@@ -54,7 +56,7 @@ By the end of the 5 milestones, your engine will:
 ## Ground rules
 
 - **No external crates.** Keep `[dependencies]` empty (`std`-only).
-- **Empty `src/main.rs` means you drive.** Write your code in `src/` and verify every milestone with `cargo test -p x_stl_leanfm`.
+- **Empty `src/main.rs` means you drive.** Write your code in `src/` and verify every milestone with `cargo test -p x_stl_phases`.
 - **Fight for 20+ minutes before opening hints.**
   - **Hint 1 — nudge:** conceptual direction only.
   - **Hint 2 — API pointers:** which `std` types/methods to look up.
@@ -510,7 +512,7 @@ pub fn always_on_standing_count(standing_gates: &BTreeMap<String, RuleGate>) -> 
 4. Why does `compute_policy_handoff` diff `from_set.all_rules()` against `to_set.all_rules()` instead of blindly listing all `from` rules as `retired` and all `to` rules as `activated`? (Think about a rule gated on `Or([DepartureClimb, TerminalApproach])`!)
 
 **Definition of done**
-All four unit test suites pass, plus `cargo run -p x_stl_leanfm` prints a clean timeline:
+All four unit test suites pass, plus `cargo run -p x_stl_phases --bin x_stl_phases` prints a clean timeline:
 1. **`compute_policy_handoff`:**
    - On `DepartureClimb -> TerminalApproach` with the 4 standing rules (`phase_sessions_enabled = true`):
      - `retired == ["phase-dep-climb-rate", "phase-dep-speed-cap", "phase-climb-positive-rate"]`
@@ -534,7 +536,7 @@ All four unit test suites pass, plus `cargo run -p x_stl_leanfm` prints a clean 
 4. **Go-around reset & `AnomalousJump` handoff:**
    - **Go-around (`TerminalApproach -> DepartureClimb`):** Entering `DepartureClimb` at `t_enter = 8s` after `baro_rate = -1000` in `TerminalApproach` resets `t_enter = 8s` so `phase-dep-climb-rate` is `WarmingUp` on entry (never sees `-1000`).
    - **Anomalous jump (`Surface -> Cruise`):** Sustained teleport from `Surface` (`t = 0s: 0, 0, 15`) to `Cruise` (`t = 5s, 6s, 8s: 32_000, 0, 440`) emits `PolicyHandoff` at `t = 8s` with `kind == TransitionKind::AnomalousJump`, `retired == ["phase-taxi-speed"]`, `activated == ["phase-cruise-level-hold"]`, `always_on_standing == 2`.
-5. **CLI demo (`cargo run -p x_stl_leanfm`):**
+5. **CLI demo (`cargo run -p x_stl_phases --bin x_stl_phases`):**
    - Script a full flight (`Surface` → `DepartureClimb` → `EnrouteClimb` → `Cruise` → `EnrouteDescent` → `TerminalApproach` → `GoAround` → `DepartureClimb` → `TerminalApproach` → `Surface`) and print phase transitions, `SEAMLESS HANDOFF` diffs (`-retired -> +activated`), and active rule verdicts.
 
 <details><summary>Hint 1 — nudge</summary>

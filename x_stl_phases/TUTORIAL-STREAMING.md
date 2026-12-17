@@ -1,12 +1,39 @@
-# Which signals matter now?
+# x_stl_phases — Build a signal-driven phase pipeline
 
 A hands-on Rust lab in phase changes and bounded history
 
 A vehicle stops near an inspection site. In Transit, stopping can mean a lack of progress. In Inspecting, holding still is exactly what you want. **Which rule should see the sample that changes the phase?** Build a small monitor that can answer that question one frame at a time.
 
-This is a standalone warm-up for the [six-phase aircraft tutorial](TUTORIAL.md) and its [typestate edition](TUTORIAL-TYPESTATE.md). You'll write every line. Use the existing `x_stl_leanfm` package, standard library only. Create `src/bin/streaming.rs` yourself with an empty entry point and put tests alongside it. From the workspace root, use `cargo test -p x_stl_leanfm --bin streaming` as you go and `cargo run -p x_stl_leanfm --bin streaming` for the final replay. These targets exist once you create the file.
+This is a standalone warm-up for the [six-phase aircraft tutorial](TUTORIAL.md) and its [typestate edition](TUTORIAL-TYPESTATE.md). You'll write every line. Use the existing `x_stl_phases` package, standard library only. Create `src/bin/streaming.rs` yourself with an empty entry point and put tests alongside it. From the workspace root, use `cargo test -p x_stl_phases --bin streaming` as you go and `cargo run -p x_stl_phases --bin streaming` for the final replay. These targets exist once you create the file.
 
 Practice exhaustive matching (Book ch. 6), borrowing (4), collections (8), errors (9), tests (11) and iterators (13). Try each milestone before opening the hints. A pencil and a six-cell sketch are useful here.
+
+## Start with one step
+
+A **phase** is the current state of a finite-state automaton (FSA). A **visit** begins when you enter that state and ends when you leave. Returning to Inspecting starts a new visit even if the ring still contains samples from the previous one.
+
+Build one synchronous operation called `step`. Give it one frame and get back one report or an input error. A loop over the trace below is your first data source. Keep the loop ignorant of the transition rules so you can swap in a live feed later.
+
+| Stage | What you write | What passes forward |
+|---|---|---|
+| Ingest | Validate the tick before mutating anything. Append once to the bounded history. | A view ending at the current frame |
+| Decide | Ask the selected driver for a decision using the visit at the start of the tick. | Stay, Warming, or a destination with a reason |
+| Switch | Apply at most one change. Update the entry tick only when the phase changes. | The visit that owns this tick's checks |
+| Evaluate | Select that phase's rules and read only the history each rule needs. | Active verdicts |
+| Report | Capture the old and new phase, entry tick, reason and verdicts. | An owned result you can print or test |
+
+The pipeline owns the ring, driver and current visit. Keep the rule definitions fixed. Switching phases can be as simple as choosing a different set of rules with a `match`. Let the decision borrow end before updating the visit.
+
+**First replay** — After milestones 1 and 2, stop at tick 3. The selector should produce this sequence even with a one-frame ring.
+
+| Tick | Before → after | Entry tick | Only rule run |
+|---|---|---|---|
+| 0 | Idle → Idle | 0 | Parked passes |
+| 1 | Idle → Transit | 1 | Progress passes |
+| 2 | Transit → Transit | 1 | Progress passes |
+| 3 | Transit → Inspecting | 3 | Camera passes |
+
+Now swap only the driver in milestone 3. Use at least two frames for the distance guard. At tick 3 the guarded machine still runs Progress. At tick 4 it reads distance to leave Transit, then camera readiness to check Inspecting. It waits until tick 5 to read done as a guard. If you need a second replay loop to make that work, look for phase decisions hiding in your input or reporting code.
 
 ## The experiment
 
