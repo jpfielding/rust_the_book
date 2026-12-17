@@ -8,6 +8,50 @@ This is a standalone warm-up for the [six-phase aircraft tutorial](TUTORIAL.md) 
 
 Practice exhaustive matching (Book ch. 6), borrowing (4), collections (8), errors (9), tests (11) and iterators (13). Try each milestone before opening the hints. A pencil and a six-cell sketch are useful here.
 
+## 0. Get the first test running
+
+Work in `x_stl_phases/src/bin/streaming.rs` throughout. Create the `bin` directory if needed. Leave the aircraft entry point in `src/main.rs` alone. Each Rust block below **adds** items at file scope unless the text asks you to replace one. Type them in order. Use `todo!()` to let the compiler check your interfaces while you work. Replace each placeholder yourself, one failing test at a time.
+
+```rust
+use std::collections::VecDeque;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase { Idle, Transit, Inspecting }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Frame {
+    tick: usize,
+    mode: Phase,
+    start: bool,
+    distance: u32,
+    done: bool,
+    speed: u32,
+    camera_ready: bool,
+}
+
+fn trace() -> Vec<Frame> {
+    vec![
+        Frame { tick: 0, mode: Phase::Idle, start: false, distance: 9,
+                done: false, speed: 0, camera_ready: false },
+    ]
+}
+
+fn main() {}
+
+#[test]
+fn first_frame() {
+    let frames = trace();
+    assert_eq!(frames[0].mode, Phase::Idle);
+    assert_eq!(frames[0].tick, 0);
+}
+```
+
+Run `cargo test -p x_stl_phases --bin streaming first_frame`. Expect one passing test. Unused items are fine while the pipeline is incomplete. Now transcribe the remaining nine rows from [the experiment](#the-experiment) into `trace`. Convert flags to booleans. Add `assert_eq!(frames.len(), 10);` to the test and rerun it.
+
+For each milestone run `cargo check -p x_stl_phases --bin streaming --tests` first, then `cargo test -p x_stl_phases --bin streaming`. A panic at `todo!()` means you've reached the next piece to write. Keep earlier tests passing as you add behavior.
+
+**Working agreement** — Treat these types as a starting design. When you change a decision, first add a short trace that distinguishes the old behavior from the new one. Update the expected report and the relevant milestone together. Keep the input loop unchanged whenever possible.
+
 ## Start with one step
 
 A **phase** is the current state of a finite-state automaton (FSA). A **visit** begins when you enter that state and ends when you leave. Returning to Inspecting starts a new visit even if the ring still contains samples from the previous one.
@@ -65,6 +109,43 @@ Before coding, circle the first tick where the two machines might disagree. Pred
 
 Give the reader a way to ask for the last N frames in chronological order. Require a full window. Distinguish a valid request still warming up from an impossible request larger than the logical limit. Reject zero widths.
 
+### Write the storage layer
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum Error { BadWidth, BadTick, Overflow }
+
+struct History {
+    limit: usize,
+    frames: VecDeque<Frame>,
+}
+
+impl History {
+    fn new(limit: usize) -> Result<Self, Error> { todo!() }
+    fn push(&mut self, frame: Frame) -> Result<(), Error> { todo!() }
+    fn last(&self, n: usize) -> Result<Option<Vec<&Frame>>, Error> { todo!() }
+}
+
+#[test]
+fn ring_wraps_without_losing_order() -> Result<(), Error> {
+    let mut h = History::new(3)?;
+    let frames = trace();
+    h.push(frames[0].clone())?;
+    assert_eq!(h.last(3)?, None);
+    assert_eq!(h.last(4), Err(Error::BadWidth));
+    for f in &frames[1..5] { h.push(f.clone())?; }
+    assert_eq!(h.push(frames[6].clone()), Err(Error::BadTick));
+    let ticks: Vec<_> = h.last(3)?.unwrap().iter().map(|f| f.tick).collect();
+    assert_eq!(ticks, [2, 3, 4]);
+    Ok(())
+}
+```
+
+1. Implement `new`. Reject zero and reserve the requested space.
+2. Implement `push`. Read the back tick and use `checked_add` to find the expected tick. Validate before eviction. Pop the oldest only when full, then move the frame into the deque.
+3. Implement `last`. Validate the width first. Return `Ok(None)` during warm-up. Otherwise skip the older prefix and collect references in time order. This first version allocates a small vector per read. The frames stay in place.
+4. Run the test, then add the boundary cases below. Keep the clones in the test fixture. The pipeline will consume each frame by value.
+
 **Test** — After ticks 0 through 4, reading three gives 2, 3, 4. Reading two gives 3, 4. Reject tick 6, then accept 5. Verify the retained ticks are 3, 4, 5. Repeat with capacity one.
 
 **Think** — Who owns a frame while a rule reads it? Can you append another while that borrow is live?
@@ -95,7 +176,55 @@ Give History a logical limit and a deque of Frames. Let a window borrow Frames. 
 | Transit | Progress when distance is strictly less than 10 | distance |
 | Inspecting | Camera available when ready equals 1 | camera ready |
 
-Return a report with tick, previous phase, active phase, entry tick, transition reason if any, and the rule IDs and outcomes actually evaluated. Inactive rules produce no verdict. Add a test-only counter at the point each rule runs so discarded results can't disguise extra work.
+Return a report with tick, previous phase, active phase, entry tick, transition reason if any, and the rule IDs and outcomes actually evaluated. Inactive rules produce no verdict. In milestone 5 you’ll count calls at the point each rule runs so discarded results can’t disguise extra work.
+
+### Wire one frame through the pipeline
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Visit { phase: Phase, entered: usize }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Driver { Selector }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision { Stay, Warming, Change(Phase, &'static str) }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict { Pass, Fail, Warming }
+#[derive(Debug, PartialEq, Eq)]
+struct Report {
+    tick: usize,
+    before: Phase,
+    visit: Visit,
+    decision: Decision,
+    rules: Vec<(&'static str, Verdict)>,
+}
+
+struct Pipeline { history: History, driver: Driver, visit: Visit }
+
+impl Pipeline {
+    fn new(driver: Driver) -> Result<Self, Error> { todo!() }
+    fn decide(&self) -> Decision { todo!() }
+    fn evaluate(&self) -> Vec<(&'static str, Verdict)> { todo!() }
+    fn step(&mut self, frame: Frame) -> Result<Report, Error> { todo!() }
+}
+
+#[test]
+fn selector_switches_before_evaluation() -> Result<(), Error> {
+    let mut p = Pipeline::new(Driver::Selector)?;
+    let mut reports = Vec::new();
+    for f in trace() { reports.push(p.step(f)?); }
+    assert_eq!(reports[3].before, Phase::Transit);
+    assert_eq!(reports[3].visit, Visit { phase: Phase::Inspecting, entered: 3 });
+    assert_eq!(reports[3].rules.first(), Some(&("Camera", Verdict::Pass)));
+    assert_eq!(reports[6].visit.entered, 3);
+    Ok(())
+}
+```
+
+1. Construct an Idle visit at tick 0 and a three-frame history. Keep the driver on the pipeline.
+2. Write `decide`. Match on the driver and compare the newest frame's mode with the current phase. Use `Stay` for equality and `Change` with reason `"mode"` otherwise.
+3. Write `evaluate`. Match the active phase and return a single named verdict using the table above. Keep Camera first when you add more rules. Both helpers run only after a successful push, so document that invariant when unwrapping `frames.back()`.
+4. Write `step` last. Copy the tick and previous phase before moving the frame into `push`. Propagate errors with `?`. Save the owned decision, update the visit only on `Change`, then evaluate and assemble the report.
+5. Run the selector test. If the compiler reports a moved frame, identify the last use of `frame` and move that read earlier. You can do this without cloning the frame.
 
 **Test** — At tick 3 only Camera runs. At tick 6 the entry tick is still 3. At tick 7 only Parked runs. Change tick 1's mode to Inspecting in a separate test. Camera should fail immediately despite the direct jump.
 
@@ -128,6 +257,33 @@ A Visit holds a Phase and an entry tick. A Report owns its results so the next p
 | Inspecting | done is 1 now | Idle |
 
 Commit at most one edge per tick. The destination's rules run immediately. Its outgoing guard first runs on the next tick. Flags are levels, so a flag that stays high can matter on a later visit.
+
+### Add the second driver
+
+Add `Guards` to the existing `Driver` enum. Run the check command and find the incomplete match in `decide`. Fill in the new arm by matching `self.visit.phase`. Keep `step` and `evaluate` unchanged.
+
+For Transit, first ask whether the previous tick belongs to this visit. Then request `last(2)`. A short window means `Warming`. A width error indicates a broken capacity calculation, so keep it distinct from warm-up. With the current infallible `decide` signature you can assert the configured width with `expect`. Return `Stay` if either distance exceeds 2. Use `"start"`, `"distance"` and `"done"` as reasons.
+
+```rust
+#[test]
+fn guards_use_the_source_phase_once() -> Result<(), Error> {
+    let mut p = Pipeline::new(Driver::Guards)?;
+    let mut frames = trace();
+    frames[4].done = true;
+    for f in frames.into_iter().take(5) {
+        let r = p.step(f)?;
+        if r.tick == 3 { assert_eq!(r.visit.phase, Phase::Transit); }
+        if r.tick == 4 {
+            assert_eq!(r.decision, Decision::Change(Phase::Inspecting, "distance"));
+            assert_eq!(r.visit.entered, 4);
+            assert_eq!(r.visit.phase, Phase::Inspecting);
+        }
+    }
+    Ok(())
+}
+```
+
+Run both driver tests. The extra done flag makes a second transition on tick 4 observable.
 
 **Test** — Compare your phase log against this answer key. Change every mode to Idle and verify the Guards log is unchanged. Flip every start and done flag and verify the Selector phase log is unchanged.
 
@@ -179,6 +335,40 @@ Draw the four candidate windows for Recent pause at tick 6. They end at 3, 4, 5 
 
 Compute this from rule descriptions, including **every phase and every guard**, once before ingest. Use the maximum for the shared ring. Reject invalid widths and arithmetic overflow. A lookback of five seconds at 1 Hz includes both endpoints, so it takes six frames. Tree depth alone tells you little about storage.
 
+### Build the two windows from the same history
+
+```rust
+const NEAR: usize = 2;
+const SLOW: usize = 3;
+const ENDINGS: usize = 4;
+
+fn nested_width(outer: usize, inner: usize) -> Result<usize, Error> { todo!() }
+fn required_frames() -> Result<usize, Error> { todo!() }
+
+impl Pipeline {
+    fn settled(&self) -> Verdict { todo!() }
+    fn recent_pause(&self) -> Verdict { todo!() }
+}
+
+#[test]
+fn reentry_separates_the_two_windows() -> Result<(), Error> {
+    assert_eq!(nested_width(0, 3), Err(Error::BadWidth));
+    assert_eq!(nested_width(usize::MAX, 2), Err(Error::Overflow));
+    assert_eq!(required_frames()?, 6);
+    let mut p = Pipeline::new(Driver::Guards)?;
+    for f in trace() { p.step(f)?; }
+    assert_eq!(p.visit.entered, 9);
+    assert_eq!(p.settled(), Verdict::Warming);
+    assert_eq!(p.recent_pause(), Verdict::Pass);
+    Ok(())
+}
+```
+
+1. Validate both widths before subtracting one from the inner width. Use checked addition. Compute the maximum of the instantaneous width, `NEAR`, `SLOW` and the nested requirement. Use `required_frames()?` in `Pipeline::new` and `NEAR` in the guard.
+2. In `settled`, request `SLOW` frames. Return Warming if any predate the visit or the window is short. Otherwise check every speed.
+3. In `recent_pause`, request exactly the nested width. Slide `windows(SLOW)` over the returned references. Ask whether any window has all speeds at most 10. Keep the visit boundary out of this calculation.
+4. Extend the Inspecting arm of `evaluate` with `"Settled"` and `"Recent pause"`. Run the re-entry test. Add assertions against the actual report as well, since calling the helpers alone cannot prove the dispatch is wired correctly.
+
 **Test** — Your computed capacity should be six. Compare the two rules below. At tick 5, Selector has enough local history to see the fast sample at 3. Guards entered later. At tick 9, Guards has a fresh visit but can still see the pause at 4–6.
 
 | Tick | Selector Settled | Guards Settled | Recent pause wherever active |
@@ -213,6 +403,26 @@ Represent a rule with a scope and an expression. An expression can be a predicat
 **Goal** — Print one line per tick per driver. Include guard reads and rule reads separately. At Guards tick 4 expect distance for the transition, camera readiness for Camera, and two warming temporal rules. At tick 7 expect done and speed. No inspection rule should execute at tick 7.
 
 Start by retaining all raw frames while dispatching only active rules. Then try dropping speed samples outside Inspecting. Replay tick 9. Which fact can you no longer prove? Restore correctness by keeping speed continuously. Raw input retention, guard selection and rule execution are three separate decisions.
+
+### Connect the replay loop
+
+Replace the empty `main` with a function returning `Result<(), Error>`. Construct one pipeline per driver before the loop. Iterate over `trace()` once. Give a clone to the first pipeline and move the original into the second. Print each report with `Debug` and return `Ok(())`. Run `cargo run -p x_stl_phases --bin streaming`. Expect 20 reports.
+
+Add a field named `rule_calls` to `Pipeline` and initialize it to zero in `new`. Make it a test-only counter using `std::cell::Cell<usize>` on each pipeline. Increment it at the start of each rule evaluation, including a Warming result. Guard decisions are separate. If the counter lives behind `#[cfg(test)]`, apply the same attribute to its initialization and accesses. Use the same technique to record the signal names at the actual reads.
+
+```rust
+#[test]
+fn only_active_rules_execute() -> Result<(), Error> {
+    for (driver, expected) in [(Driver::Selector, 18), (Driver::Guards, 18)] {
+        let mut p = Pipeline::new(driver)?;
+        for f in trace() { p.step(f)?; }
+        assert_eq!(p.rule_calls.get(), expected);
+    }
+    Ok(())
+}
+```
+
+Each driver visits Inspecting on four ticks, so expect ten base checks plus eight additional checks. Also compare per-tick counts against the active phase. The total alone cannot detect a check executed on the wrong tick.
 
 **Finish line**
 
