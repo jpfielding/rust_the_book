@@ -53,6 +53,7 @@ fn main() {}
 #[test]
 fn first_frame() {
     let frames = trace();
+    assert_eq!(frames.len(), 10);
     assert_eq!(frames[0].mode, Phase::Idle);
     assert_eq!(frames[0].tick, 0);
 }
