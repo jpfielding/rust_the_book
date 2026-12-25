@@ -1,171 +1,139 @@
 # Streaming 03 — Give each phase its own guard
 
-← [02 · Switch rules with one signal](02-selector.md) · [Chapters](README.md) · [04 · Size history for nested windows](04-windows.md) →
+← [02 · Select a phase with one signal](02-selector.md) · [Chapters](README.md) · [04 · Size history for nested windows](04-windows.md) →
 
-**What you'll have at the end** — A second driver that waits until tick 4 to run Camera.
+**Goal** — Compare a declared mode with an arrival confirmed by two observations.
 
-**Before you start** — Continue from [02 · Switch rules with one signal](02-selector.md).
+Work in `x_stl_phases/src/bin/streaming.rs`. Keep the earlier tests and apply the edits below.
 
-**Where your code goes** — `x_stl_phases/src/bin/streaming.rs`. Extend `Driver` and replace only `decide`. Run commands from the workspace root.
+## 1. Add an alternative driver
 
-## 1. Choose the outgoing edge
+Leave `Pipeline` alone. Write `flag` so fresh true changes phase, fresh false stays and unavailable evidence waits. Flags are levels. Only the current phase's guard runs at a deadline.
 
-Replace only the decision step. Evaluate one outgoing guard from the phase at the start of the tick. A guard can use only samples from that visit, including its entry frame. If it lacks history, stay and report Warming. Keep running the current phase's rules.
+| Source | Evidence | Next phase | Reason |
+|---|---|---|---|
+| Idle | Start is true, age ≤ 1 s | Transit | `"start"` |
+| Transit | Last two distinct distance observations are both ≤ 2 m | Inspecting | `"distance"` |
+| Inspecting | Done is true, age ≤ 2 s | Idle | `"done"` |
 
-| Source | Guard | Destination |
-|---|---|---|
-| Idle | start is 1 now | Transit |
-| Transit | distance ≤ 2 on both of the latest two frames | Inspecting |
-| Inspecting | done is 1 now | Idle |
+## 2. Separate observations from held values
 
-Commit at most one edge per tick. The destination's rules run immediately. Its outgoing guard first runs on the next tick. Flags are levels, so a flag that stays high can matter on a later visit.
+For Transit, walk `h.distance.0` newest first. Ignore future samples, samples before entry and samples older than `RANGE_AGE`. Stop after two eligible samples. A far reading among those examined proves Stay. If all observed candidates are near but there are fewer than two, return Wait. Two near observations prove Change. Reading one held distance twice would invent confirmation.
 
-## 2. Add the second driver
+## 3. Predict the disagreements
 
-Add `Guards` to the existing `Driver` enum. Run `cargo check -p x_stl_phases --bin streaming --tests` and find the incomplete match in `decide`. Fill in the new arm by matching `self.visit.phase`. Keep `step` and `evaluate` unchanged.
+At 3 s the selector runs Camera. The guards still run Progress because the distance at 2 s was 4 m. At 4 s the guard accepts the second near reading. At 8 s the machine takes only the Start edge. Its distance reading counts on the next decision. At 9 s the guards enter inspection again while the selector stays in Transit.
 
-For Transit, first ask whether the previous tick belongs to this visit. Then request `last(2)`. A short window means `Warming`. A width error indicates a broken capacity calculation, so keep it distinct from warm-up. With the current infallible `decide` signature you can assert the configured width with `expect`. Return `Stay` if either distance exceeds 2. Use `"start"`, `"distance"` and `"done"` as reasons.
+## Write the code
+
+Add the following items at file scope, replacing the items identified above. Fill each `todo!()` yourself.
 
 ```rust
-#[test]
-fn guards_use_the_source_phase_once() -> Result<(), Error> {
-    let mut p = Pipeline::new(Driver::Guards)?;
-    let mut frames = trace();
-    frames[4].done = true;
-    for f in frames.into_iter().take(5) {
-        let r = p.step(f)?;
-        if r.tick == 3 { assert_eq!(r.visit.phase, Phase::Transit); }
-        if r.tick == 4 {
-            assert_eq!(r.decision, Decision::Change(Phase::Inspecting, "distance"));
-            assert_eq!(r.visit.entered, 4);
-            assert_eq!(r.visit.phase, Phase::Inspecting);
-        }
-    }
-    Ok(())
+// 03 — One guard per phase
+fn flag(reading: Reading<bool>, target: Phase, reason: &'static str) -> Decision {
+    todo!()
+}
+fn guards(h: &History, visit: Visit, t: u64) -> Decision {
+    todo!()
 }
 ```
-
-Run both driver tests with `cargo test -p x_stl_phases --bin streaming`. The extra done flag makes a second transition on tick 4 observable.
-
-**Test** — Compare your phase log against this answer key. Change every mode to Idle and verify the Guards log is unchanged. Flip every start and done flag and verify the Selector phase log is unchanged.
-
-| Tick | Selector | Guards | Why Guards chose it |
-|---|---|---|---|
-| 0 | Idle | Idle | No start |
-| 1 | Transit | Transit | Start |
-| 2 | Transit | Transit | Far away |
-| 3 | Inspecting | Transit | Only one near sample |
-| 4–6 | Inspecting | Inspecting | Entered at 4 after two near samples |
-| 7 | Idle | Idle | Done |
-| 8 | Transit | Transit | Start, even though distance is already small |
-| 9 | Transit | Inspecting | Ticks 8 and 9 both qualify |
-
-**Think** — At tick 4 both the distance guard and Camera read the frame. Which phase owns each read? Set done to 1 at tick 4 only. Can you accidentally take two edges?
 
 ## Check your work
 
-```sh
-cargo test -p x_stl_phases --bin streaming guards_use_the_source_phase_once
-```
-
-The extra done flag at tick 4 cannot trigger a second transition.
-
-## Compare your work
-
-<details><summary>Hint 1 · Nudge</summary>
-
-Write down the old phase before you decide anything. Share the commit step across both machines.
-
-</details>
-<details><summary>Hint 2 · APIs</summary>
-
-Try `Iterator::all` after checking window length. What does it return on an empty iterator?
-
-</details>
-<details><summary>Hint 3 · Shape</summary>
-
-A Driver enum selects Selector or Guards. A Decision can distinguish Stay, Warming and Change carrying a destination and reason. Borrow history to produce an owned Decision before mutating the visit.
-
-</details>
-
-<details><summary>Solution · Read only the source guard</summary>
-
-Replace the driver declaration and the `decide` method, then add the extra test below. Remove the previous `decide` before adding this second `impl` block. Only the phase at the start of a tick gets a turn.
+Add these checks at file scope.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Driver {
-    Selector,
-    Guards,
-}
-impl Pipeline {
-    fn decide(&self) -> Decision {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.driver {
-            Driver::Selector if f.mode != self.visit.phase => Decision::Change(f.mode, "mode"),
-            Driver::Selector => Decision::Stay,
-            Driver::Guards => match self.visit.phase {
-                Phase::Idle if f.start => Decision::Change(Phase::Transit, "start"),
-                Phase::Inspecting if f.done => Decision::Change(Phase::Idle, "done"),
-                Phase::Transit => {
-                    let Some(pair) = self.history.last(2).expect("two frames fit") else {
-                        return Decision::Warming;
-                    };
-                    if pair[0].tick < self.visit.entered {
-                        return Decision::Warming;
-                    }
-                    if pair.iter().all(|x| x.distance <= 2) {
-                        Decision::Change(Phase::Inspecting, "distance")
-                    } else {
-                        Decision::Stay
-                    }
-                }
-                Phase::Idle | Phase::Inspecting => Decision::Stay,
-            },
-        }
-    }
-}
 #[test]
-fn each_driver_ignores_the_other_controls() -> Result<(), Error> {
-    use Phase::*;
+fn holding_one_near_reading_cannot_count_twice() -> Result<(), InputError> {
+    let mut p = Pipeline::new(guards);
+    p.handle(Observe(0, Start(true)))?;
+    p.handle(Observe(0, Distance(1)))?;
+    p.handle(Evaluate(0))?;
+    p.handle(Observe(2, Distance(1)))?;
+    assert_eq!(p.handle(Evaluate(1))?.unwrap().decision, Wait);
+    let r = p.handle(Evaluate(2))?.unwrap();
+    assert_eq!(r.decision, Change(Inspecting, "distance"));
+    assert_eq!(r.rules[0], ("Camera", Unknown));
+    Ok(())
+}
+
+#[test]
+fn the_two_phase_logs_diverge() -> Result<(), InputError> {
     for (driver, expected) in [
         (
-            Driver::Selector,
+            selector as Driver,
             [
                 Idle, Transit, Transit, Inspecting, Inspecting, Inspecting, Inspecting, Idle,
                 Transit, Transit,
             ],
         ),
         (
-            Driver::Guards,
+            guards as Driver,
             [
                 Idle, Transit, Transit, Transit, Inspecting, Inspecting, Inspecting, Idle, Transit,
                 Inspecting,
             ],
         ),
     ] {
-        let mut p = Pipeline::new(driver)?;
-        for (mut f, phase) in trace().into_iter().zip(expected) {
-            match driver {
-                Driver::Selector => {
-                    f.start = !f.start;
-                    f.done = !f.done;
-                }
-                Driver::Guards => f.mode = Idle,
+        let mut p = Pipeline::new(driver);
+        let mut seen = Vec::new();
+        for m in trip() {
+            if let Some(r) = p.handle(m)? {
+                seen.push(r.visit.phase);
             }
-            assert_eq!(p.step(f)?.visit.phase, phase);
         }
+        assert_eq!(seen, expected);
     }
     Ok(())
 }
 ```
 
+From the workspace root, run `cargo test -p x_stl_phases --bin streaming`. Expect 6 passing tests.
+
+<details><summary>Hint · Where to look</summary>
+
+Filter by time before counting observations. A future observation cannot consume one of the two slots.
+
 </details>
 
----
+<details><summary>Solution · Give each phase its own guard</summary>
 
-← [02 · Switch rules with one signal](02-selector.md) · [Chapters](README.md) · [04 · Size history for nested windows](04-windows.md) →
+The reverse traversal counts real samples and ignores queued future evidence.
+
+```rust
+// 03 — One guard per phase
+fn flag(reading: Reading<bool>, target: Phase, reason: &'static str) -> Decision {
+    match reading {
+        Fresh(s) if s.value => Change(target, reason),
+        Fresh(_) => Stay,
+        _ => Wait,
+    }
+}
+fn guards(h: &History, visit: Visit, t: u64) -> Decision {
+    match visit.phase {
+        Idle => flag(h.start.at(t, 1), Transit, "start"),
+        Inspecting => flag(h.done.at(t, 2), Idle, "done"),
+        Transit => {
+            let mut recent = h
+                .distance
+                .0
+                .iter()
+                .rev()
+                .filter(|s| s.at <= t && s.at >= visit.entered && t - s.at <= RANGE_AGE);
+            for _ in 0..2 {
+                let Some(s) = recent.next() else {
+                    return Wait;
+                };
+                if s.value > 2 {
+                    return Stay;
+                }
+            }
+            Change(Inspecting, "distance")
+        }
+    }
+}
+```
+
+</details>
+
+← [02 · Select a phase with one signal](02-selector.md) · [Chapters](README.md) · [04 · Size history for nested windows](04-windows.md) →

@@ -39,7 +39,7 @@ This workspace has three kinds of crates:
 | `x_stl_demo` | STL robustness evaluator over timestamped traces | recursive enum AST + `Box`, fold (min/max), `let-else`, `partition_point` | chrono |
 | `x_stl_ast_demo` | same evaluator, lighter design | newtype + operator overloading (`impl Add`), newtypes vs type aliases, `impl Iterator` returns, lazy evaluation | std only |
 | `x_stl_horizon_dichotomy` | past/future window operators as one fold; decidability wavefront | `Option`-as-decidability with `?`, recursive horizon analysis, match guards | std only |
-| `x_stl_phases` ([start here](x_stl_phases/docs/README.md), [foundations](x_stl_phases/docs/foundations/README.md), [examples](x_stl_phases/README.md#examples), [aircraft FSA](x_stl_phases/docs/runtime/README.md), [typestate](x_stl_phases/docs/typestate/README.md)) | Build a streaming pipeline that switches active rules as signals change the phase. Extend it to six flight phases. | ring buffer, selector vs. per-state guards, phase-local history, past-time STL, typestate | std only |
+| `x_stl_phases` ([start here](x_stl_phases/docs/README.md), [foundations](x_stl_phases/docs/foundations/README.md), [examples](x_stl_phases/README.md#examples), [aircraft FSA](x_stl_phases/docs/runtime/README.md), [typestate](x_stl_phases/docs/typestate/README.md)) | Route independent observations into per-channel histories. Use timers to switch rules and replay six flight phases. | ring buffer, selector vs. per-state guards, phase-local history, past-time STL, typestate | std only |
 | `x_stl_rnn` | LSTM trained to approximate an STL monitor | generics with backend trait bounds, tensor ops, training loop, custom PRNG | burn |
 
 ### Unix signals & FFI

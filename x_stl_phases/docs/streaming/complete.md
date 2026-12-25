@@ -1,488 +1,450 @@
 # Streaming — Complete program
 
-← [05 · Replay both machines](05-replay.md) · [Chapters](README.md) · [Further exercises](further.md)
+← [05 · Replay both drivers](05-replay.md) · [Chapters](README.md) · [Further exercises](further.md) →
 
+Use this listing to compare your implementation or replace the contents of `x_stl_phases/src/bin/streaming.rs` in a separate practice copy. Run from the workspace root.
 
-<details><summary>Solution · All five milestones and the starter test</summary>
+```sh
+cargo test -p x_stl_phases --bin streaming
+cargo run -p x_stl_phases --bin streaming
+```
 
-This is a complete replacement for `src/bin/streaming.rs`. To compare without touching your work, run `cargo test -p x_stl_phases --example streaming` and `cargo run -p x_stl_phases --example streaming` from the workspace root. The [reference example](../../examples/streaming.rs) contains the same source.
+## Expected replay
+
+There are ten passing tests. Notice the timer-only decision at 6 s and the two different phases at 9 s.
+
+```text
+Selector 0s Idle Stay [("Parked", Pass)]
+Selector 1s Transit Change(Transit, "mode") [("Progress", Pass)]
+Selector 2s Transit Stay [("Progress", Pass)]
+Selector 3s Inspecting Change(Inspecting, "mode") [("Camera", Pass), ("Settled", Warming), ("Recent pause", Warming)]
+Selector 4s Inspecting Stay [("Camera", Pass), ("Settled", Warming), ("Recent pause", Warming)]
+Selector 5s Inspecting Stay [("Camera", Pass), ("Settled", Fail), ("Recent pause", Fail)]
+Selector 6s Inspecting Stay [("Camera", Pass), ("Settled", Pass), ("Recent pause", Pass)]
+Selector 7s Idle Change(Idle, "mode") [("Parked", Pass)]
+Selector 8s Transit Change(Transit, "mode") [("Progress", Pass)]
+Selector 9s Transit Stay [("Progress", Pass)]
+Guards 0s Idle Stay [("Parked", Pass)]
+Guards 1s Transit Change(Transit, "start") [("Progress", Pass)]
+Guards 2s Transit Stay [("Progress", Pass)]
+Guards 3s Transit Stay [("Progress", Pass)]
+Guards 4s Inspecting Change(Inspecting, "distance") [("Camera", Pass), ("Settled", Warming), ("Recent pause", Warming)]
+Guards 5s Inspecting Stay [("Camera", Pass), ("Settled", Warming), ("Recent pause", Fail)]
+Guards 6s Inspecting Stay [("Camera", Pass), ("Settled", Pass), ("Recent pause", Pass)]
+Guards 7s Idle Change(Idle, "done") [("Parked", Pass)]
+Guards 8s Transit Change(Transit, "start") [("Progress", Pass)]
+Guards 9s Inspecting Change(Inspecting, "distance") [("Camera", Fail), ("Settled", Warming), ("Recent pause", Pass)]
+```
+
+<details><summary>Solution · Complete program and tests</summary>
 
 ```rust
-use std::collections::VecDeque;
-
+// 00 — Independent observations and decisions
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Idle,
     Transit,
     Inspecting,
 }
+use Phase::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Frame {
-    tick: usize,
-    mode: Phase,
-    start: bool,
-    distance: u32,
-    done: bool,
-    speed: u32,
-    camera_ready: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Mode(Phase),
+    Start(bool),
+    Distance(u32),
+    Done(bool),
+    Speed(u32),
+    Camera(bool),
+}
+use Event::*;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Message {
+    Observe(u64, Event),
+    Evaluate(u64),
+}
+use Message::*;
+
+fn trip() -> Vec<Message> {
+    vec![
+        Observe(0, Mode(Idle)),
+        Observe(0, Start(false)),
+        Observe(0, Speed(0)),
+        Evaluate(0),
+        Observe(1, Start(true)),
+        Observe(1, Distance(7)),
+        Observe(1, Mode(Transit)),
+        Evaluate(1),
+        Observe(2, Speed(150)),
+        Observe(2, Distance(4)),
+        Evaluate(2),
+        Observe(4, Speed(5)), // queued ahead of the next deadline
+        Observe(3, Distance(2)),
+        Observe(3, Camera(true)),
+        Observe(3, Mode(Inspecting)),
+        Evaluate(3),
+        Observe(4, Distance(1)),
+        Observe(4, Done(false)),
+        Evaluate(4),
+        Observe(5, Speed(0)),
+        Observe(5, Camera(true)),
+        Evaluate(5),
+        Evaluate(6),
+        Observe(7, Done(true)),
+        Observe(7, Mode(Idle)),
+        Observe(7, Speed(0)),
+        Evaluate(7),
+        Observe(8, Mode(Transit)),
+        Observe(8, Start(true)),
+        Observe(8, Distance(1)),
+        Observe(8, Speed(80)),
+        Evaluate(8),
+        Observe(9, Distance(1)),
+        Observe(9, Speed(60)),
+        Observe(9, Camera(false)),
+        Evaluate(9),
+    ]
 }
 
-fn trace() -> Vec<Frame> {
-    use Phase::*;
-    [
-        (Idle, false, 9, false, 0, false),
-        (Transit, true, 7, false, 200, false),
-        (Transit, false, 4, false, 150, false),
-        (Inspecting, false, 2, false, 40, true),
-        (Inspecting, false, 1, false, 5, true),
-        (Inspecting, false, 1, false, 0, true),
-        (Inspecting, false, 1, false, 0, true),
-        (Idle, false, 1, true, 0, false),
-        (Transit, true, 1, false, 80, false),
-        (Transit, false, 1, false, 60, false),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(
-        |(tick, (mode, start, distance, done, speed, camera_ready))| Frame {
-            tick,
-            mode,
-            start,
-            distance,
-            done,
-            speed,
-            camera_ready,
-        },
-    )
-    .collect()
+#[test]
+fn decisions_have_their_own_clock() {
+    let messages = trip();
+    let times: Vec<_> = messages
+        .iter()
+        .filter_map(|m| match m {
+            Evaluate(t) => Some(*t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(times, (0..10).collect::<Vec<_>>());
+    assert!(
+        messages
+            .windows(2)
+            .any(|pair| pair == [Evaluate(5), Evaluate(6)])
+    );
+}
+
+// 01 — One bounded queue per channel
+use std::collections::VecDeque;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sample<T> {
+    at: u64,
+    value: T,
 }
 #[derive(Debug, PartialEq, Eq)]
-enum Error {
-    BadWidth,
-    BadTick,
-    Overflow,
+enum Reading<T> {
+    Missing,
+    Stale(Sample<T>),
+    Fresh(Sample<T>),
+}
+use Reading::*;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
 }
 
-struct History {
-    #[cfg(test)]
-    full_prefix: bool,
-    limit: usize,
-    frames: VecDeque<Frame>,
-}
-
-impl History {
-    fn new(limit: usize) -> Result<Self, Error> {
-        if limit == 0 {
-            return Err(Error::BadWidth);
-        }
-        Ok(Self {
-            #[cfg(test)]
-            full_prefix: false,
-            limit,
-            frames: VecDeque::with_capacity(limit),
-        })
+#[derive(Debug, PartialEq, Eq)]
+struct Signal<T>(VecDeque<Sample<T>>);
+impl<T: Copy> Signal<T> {
+    fn new() -> Self {
+        Self(VecDeque::new())
     }
-    fn push(&mut self, frame: Frame) -> Result<(), Error> {
-        let expected = match self.frames.back() {
-            None => 0,
-            Some(prev) => prev.tick.checked_add(1).ok_or(Error::Overflow)?,
-        };
-        if frame.tick != expected {
-            return Err(Error::BadTick);
+    fn push(&mut self, at: u64, value: T, limit: usize) -> Result<(), InputError> {
+        if self.0.back().is_some_and(|s| s.at >= at) {
+            return Err(InputError::OutOfOrder);
         }
-        if self.frames.len() == self.limit {
-            self.frames.pop_front();
+        if self.0.len() >= limit {
+            return Err(InputError::Full);
         }
-        self.frames.push_back(frame);
+        self.0.push_back(Sample { at, value });
         Ok(())
     }
-    fn last(&self, n: usize) -> Result<Option<Vec<&Frame>>, Error> {
-        if n == 0 || n > self.limit {
-            return Err(Error::BadWidth);
+    fn prune(&mut self, cutoff: u64) {
+        while self.0.get(1).is_some_and(|next| next.at <= cutoff) {
+            self.0.pop_front();
         }
-        #[cfg(test)]
-        if self.full_prefix {
-            let mut tail: Vec<_> = self.frames.iter().rev().take(n).collect();
-            if tail.len() < n {
-                return Ok(None);
-            }
-            tail.reverse();
-            return Ok(Some(tail));
+    }
+    fn at(&self, t: u64, max_age: u64) -> Reading<T> {
+        match self.0.iter().rev().find(|s| s.at <= t).copied() {
+            None => Missing,
+            Some(s) if t - s.at > max_age => Stale(s),
+            Some(s) => Fresh(s),
         }
-        let Some(start) = self.frames.len().checked_sub(n) else {
-            return Ok(None);
-        };
-        Ok(Some(self.frames.range(start..).collect()))
     }
 }
+
+const RANGE_AGE: u64 = 2;
+
+const LIMIT: usize = LOOKBACK as usize + 2;
+struct History {
+    closed: Option<u64>,
+    mode: Signal<Phase>,
+    start: Signal<bool>,
+    distance: Signal<u32>,
+    done: Signal<bool>,
+    speed: Signal<u32>,
+    camera: Signal<bool>,
+}
+impl History {
+    fn new() -> Self {
+        Self {
+            closed: None,
+            mode: Signal::new(),
+            start: Signal::new(),
+            distance: Signal::new(),
+            done: Signal::new(),
+            speed: Signal::new(),
+            camera: Signal::new(),
+        }
+    }
+    fn accept(&mut self, at: u64, event: Event) -> Result<(), InputError> {
+        if self.closed.is_some_and(|t| at <= t) {
+            return Err(InputError::Late);
+        }
+        match event {
+            Mode(v) => self.mode.push(at, v, LIMIT),
+            Start(v) => self.start.push(at, v, LIMIT),
+            Distance(v) => self.distance.push(at, v, LIMIT),
+            Done(v) => self.done.push(at, v, LIMIT),
+            Speed(v) => self.speed.push(at, v, LIMIT),
+            Camera(v) => self.camera.push(at, v, LIMIT),
+        }
+    }
+    fn close(&mut self, t: u64) -> Result<(), InputError> {
+        if self.closed.is_some_and(|last| t <= last) {
+            return Err(InputError::Late);
+        }
+        let cutoff = t.saturating_sub(LOOKBACK);
+        self.mode.prune(cutoff);
+        self.start.prune(cutoff);
+        self.distance.prune(cutoff);
+        self.done.prune(cutoff);
+        self.speed.prune(cutoff);
+        self.camera.prune(cutoff);
+        self.closed = Some(t);
+        Ok(())
+    }
+}
+
+#[test]
+fn observations_are_ordered_per_channel() -> Result<(), InputError> {
+    let mut h = History::new();
+    h.accept(4, Speed(5))?;
+    h.accept(3, Distance(2))?;
+    assert_eq!(h.accept(3, Speed(0)), Err(InputError::OutOfOrder));
+    assert_eq!(h.accept(4, Speed(0)), Err(InputError::OutOfOrder));
+    h.close(3)?;
+    assert_eq!(h.speed.at(3, 1), Missing);
+    assert_eq!(h.accept(3, Camera(true)), Err(InputError::Late));
+    assert_eq!(h.close(3), Err(InputError::Late));
+    h.close(6)?;
+    assert!(matches!(h.speed.at(6, 1), Stale(Sample { at: 4, .. })));
+    Ok(())
+}
+
+#[test]
+fn preserve_an_anchor_and_reject_overflow() -> Result<(), InputError> {
+    let mut h = History::new();
+    for t in 0..LIMIT as u64 {
+        h.accept(t, Speed(0))?;
+    }
+    assert_eq!(h.accept(LIMIT as u64, Speed(1)), Err(InputError::Full));
+    assert_eq!(h.speed.0.len(), LIMIT);
+    h.accept(0, Distance(8))?;
+    h.close(6)?;
+    assert_eq!(h.speed.0[0].at, 1);
+    assert_eq!(h.distance.0[0].at, 0);
+    h.accept(7, Speed(1))?;
+    Ok(())
+}
+
+// 02 — One mode signal and a shared pipeline
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Visit {
     phase: Phase,
-    entered: usize,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Driver {
-    Selector,
-    Guards,
+    entered: u64,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Decision {
+    Wait,
     Stay,
-    Warming,
     Change(Phase, &'static str),
 }
+use Decision::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
     Pass,
     Fail,
+    Unknown,
     Warming,
 }
+use Verdict::*;
+type Rule = (&'static str, Verdict);
 #[derive(Debug, PartialEq, Eq)]
 struct Report {
-    tick: usize,
+    at: u64,
     before: Phase,
     visit: Visit,
     decision: Decision,
-    rules: Vec<(&'static str, Verdict)>,
+    rules: Vec<Rule>,
 }
-
-fn verdict(ok: bool) -> Verdict {
-    if ok { Verdict::Pass } else { Verdict::Fail }
-}
-const NEAR: usize = 2;
-const SLOW: usize = 3;
-const ENDINGS: usize = 4;
-
-fn nested_width(outer: usize, inner: usize) -> Result<usize, Error> {
-    if outer == 0 || inner == 0 {
-        return Err(Error::BadWidth);
+type Driver = fn(&History, Visit, u64) -> Decision;
+fn selector(h: &History, visit: Visit, t: u64) -> Decision {
+    match h.mode.at(t, 3) {
+        Fresh(s) if s.value != visit.phase => Change(s.value, "mode"),
+        Fresh(_) => Stay,
+        _ => Wait,
     }
-    outer.checked_add(inner - 1).ok_or(Error::Overflow)
+}
+fn check<T>(reading: Reading<T>, ok: impl FnOnce(T) -> bool) -> Verdict {
+    match reading {
+        Fresh(s) => {
+            if ok(s.value) {
+                Pass
+            } else {
+                Fail
+            }
+        }
+        _ => Unknown,
+    }
+}
+fn base_rule(h: &History, phase: Phase, t: u64) -> Rule {
+    match phase {
+        Idle => ("Parked", check(h.speed.at(t, 1), |speed| speed == 0)),
+        Transit => ("Progress", check(h.distance.at(t, RANGE_AGE), |d| d < 10)),
+        Inspecting => ("Camera", check(h.camera.at(t, 2), |ready| ready)),
+    }
 }
 
-fn required_frames() -> Result<usize, Error> {
-    if NEAR == 0 {
-        return Err(Error::BadWidth);
-    }
-    Ok(1.max(NEAR).max(SLOW).max(nested_width(ENDINGS, SLOW)?))
-}
 struct Pipeline {
-    history: History,
-    driver: Driver,
+    h: History,
     visit: Visit,
-    guard_reads: std::cell::RefCell<Vec<&'static str>>,
-    rule_reads: std::cell::RefCell<Vec<&'static str>>,
-    #[cfg(test)]
-    rule_calls: std::cell::Cell<usize>,
+    driver: Driver,
+    calls: usize,
 }
 impl Pipeline {
-    fn new(driver: Driver) -> Result<Self, Error> {
-        Ok(Self {
-            guard_reads: Default::default(),
-            rule_reads: Default::default(),
-            #[cfg(test)]
-            rule_calls: std::cell::Cell::new(0),
-            history: History::new(required_frames()?)?,
-            driver,
+    fn new(driver: Driver) -> Self {
+        Self {
+            h: History::new(),
             visit: Visit {
-                phase: Phase::Idle,
+                phase: Idle,
                 entered: 0,
             },
-        })
+            driver,
+            calls: 0,
+        }
     }
+    fn handle(&mut self, m: Message) -> Result<Option<Report>, InputError> {
+        match m {
+            Observe(at, event) => {
+                self.h.accept(at, event)?;
+                Ok(None)
+            }
+            Evaluate(t) => {
+                self.h.close(t)?;
+                let before = self.visit.phase;
+                let decision = (self.driver)(&self.h, self.visit, t);
+                if let Change(phase, _) = decision {
+                    self.visit = Visit { phase, entered: t };
+                }
+                let rules = active_rules(&self.h, self.visit, t, &mut self.calls);
+                Ok(Some(Report {
+                    at: t,
+                    before,
+                    visit: self.visit,
+                    decision,
+                    rules,
+                }))
+            }
+        }
+    }
+}
 
-    fn guard<T>(&self, name: &'static str, value: T) -> T {
-        self.guard_reads.borrow_mut().push(name);
-        value
-    }
-    fn read<T>(&self, name: &'static str, value: T) -> T {
-        self.rule_reads.borrow_mut().push(name);
-        value
-    }
-    fn rule(&self, name: &'static str, check: impl FnOnce() -> Verdict) -> (&'static str, Verdict) {
-        #[cfg(test)]
-        self.rule_calls.set(self.rule_calls.get() + 1);
-        (name, check())
-    }
+#[test]
+fn mode_uses_current_evidence() -> Result<(), InputError> {
+    let mut p = Pipeline::new(selector);
+    assert_eq!(p.handle(Observe(1, Mode(Inspecting)))?, None);
+    assert_eq!(p.handle(Evaluate(0))?.unwrap().decision, Wait);
+    let r = p.handle(Evaluate(1))?.unwrap();
+    assert_eq!(r.decision, Change(Inspecting, "mode"));
+    assert_eq!(r.rules[0], ("Camera", Unknown));
+    assert_eq!(p.handle(Evaluate(2))?.unwrap().visit.entered, 1);
+    assert_eq!(p.handle(Evaluate(5))?.unwrap().decision, Wait);
+    assert_eq!(p.visit.entered, 1);
+    Ok(())
+}
 
-    fn decide(&self) -> Decision {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.driver {
-            Driver::Selector => {
-                let mode = self.guard("mode", f.mode);
-                if mode == self.visit.phase {
-                    Decision::Stay
-                } else {
-                    Decision::Change(mode, "mode")
+// 03 — One guard per phase
+fn flag(reading: Reading<bool>, target: Phase, reason: &'static str) -> Decision {
+    match reading {
+        Fresh(s) if s.value => Change(target, reason),
+        Fresh(_) => Stay,
+        _ => Wait,
+    }
+}
+fn guards(h: &History, visit: Visit, t: u64) -> Decision {
+    match visit.phase {
+        Idle => flag(h.start.at(t, 1), Transit, "start"),
+        Inspecting => flag(h.done.at(t, 2), Idle, "done"),
+        Transit => {
+            let mut recent = h
+                .distance
+                .0
+                .iter()
+                .rev()
+                .filter(|s| s.at <= t && s.at >= visit.entered && t - s.at <= RANGE_AGE);
+            for _ in 0..2 {
+                let Some(s) = recent.next() else {
+                    return Wait;
+                };
+                if s.value > 2 {
+                    return Stay;
                 }
             }
-            Driver::Guards => match self.visit.phase {
-                Phase::Idle if self.guard("start", f.start) => {
-                    Decision::Change(Phase::Transit, "start")
-                }
-                Phase::Inspecting if self.guard("done", f.done) => {
-                    Decision::Change(Phase::Idle, "done")
-                }
-                Phase::Transit => {
-                    let Some(near) = self.history.last(NEAR).expect("NEAR fits") else {
-                        return Decision::Warming;
-                    };
-                    if near[0].tick < self.visit.entered {
-                        return Decision::Warming;
-                    }
-                    if near.iter().all(|x| self.guard("distance", x.distance) <= 2) {
-                        Decision::Change(Phase::Inspecting, "distance")
-                    } else {
-                        Decision::Stay
-                    }
-                }
-                Phase::Idle | Phase::Inspecting => Decision::Stay,
-            },
+            Change(Inspecting, "distance")
         }
-    }
-
-    fn evaluate(&self) -> Vec<(&'static str, Verdict)> {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.visit.phase {
-            Phase::Idle => vec![self.rule("Parked", || verdict(self.read("speed", f.speed) == 0))],
-            Phase::Transit => vec![self.rule("Progress", || {
-                verdict(self.read("distance", f.distance) < 10)
-            })],
-            Phase::Inspecting => vec![
-                self.rule("Camera", || {
-                    verdict(self.read("camera_ready", f.camera_ready))
-                }),
-                self.rule("Settled", || self.settled()),
-                self.rule("Recent pause", || self.recent_pause()),
-            ],
-        }
-    }
-
-    fn settled(&self) -> Verdict {
-        let Some(frames) = self.history.last(SLOW).expect("SLOW fits") else {
-            return Verdict::Warming;
-        };
-        if frames[0].tick < self.visit.entered {
-            return Verdict::Warming;
-        }
-        verdict(frames.iter().all(|f| self.read("speed", f.speed) <= 10))
-    }
-
-    fn recent_pause(&self) -> Verdict {
-        let n = nested_width(ENDINGS, SLOW).expect("width validated at construction");
-        let Some(frames) = self.history.last(n).expect("nested window fits") else {
-            return Verdict::Warming;
-        };
-        verdict(
-            frames
-                .windows(SLOW)
-                .any(|w| w.iter().all(|f| self.read("speed", f.speed) <= 10)),
-        )
-    }
-
-    fn step(&mut self, frame: Frame) -> Result<Report, Error> {
-        let tick = frame.tick;
-        let before = self.visit.phase;
-        self.history.push(frame)?;
-        self.guard_reads.get_mut().clear();
-        self.rule_reads.get_mut().clear();
-        let decision = self.decide();
-        if let Decision::Change(phase, _) = decision {
-            self.visit = Visit {
-                phase,
-                entered: tick,
-            };
-        }
-        Ok(Report {
-            tick,
-            before,
-            visit: self.visit,
-            decision,
-            rules: self.evaluate(),
-        })
     }
 }
-fn main() -> Result<(), Error> {
-    let mut selector = Pipeline::new(Driver::Selector)?;
-    let mut guards = Pipeline::new(Driver::Guards)?;
-    for f in trace() {
-        for (p, frame) in [(&mut selector, f.clone()), (&mut guards, f)] {
-            let r = p.step(frame)?;
-            println!(
-                "{:?} {r:?} guard reads={:?} rule reads={:?}",
-                p.driver,
-                p.guard_reads.borrow(),
-                p.rule_reads.borrow()
-            );
-        }
-    }
+
+#[test]
+fn holding_one_near_reading_cannot_count_twice() -> Result<(), InputError> {
+    let mut p = Pipeline::new(guards);
+    p.handle(Observe(0, Start(true)))?;
+    p.handle(Observe(0, Distance(1)))?;
+    p.handle(Evaluate(0))?;
+    p.handle(Observe(2, Distance(1)))?;
+    assert_eq!(p.handle(Evaluate(1))?.unwrap().decision, Wait);
+    let r = p.handle(Evaluate(2))?.unwrap();
+    assert_eq!(r.decision, Change(Inspecting, "distance"));
+    assert_eq!(r.rules[0], ("Camera", Unknown));
     Ok(())
 }
 
 #[test]
-fn first_frame() {
-    let frames = trace();
-    assert_eq!(frames.len(), 10);
-    assert_eq!(frames[0].mode, Phase::Idle);
-    assert_eq!(frames[0].tick, 0);
-}
-
-#[test]
-fn ring_wraps_without_losing_order() -> Result<(), Error> {
-    let mut h = History::new(3)?;
-    let frames = trace();
-    h.push(frames[0].clone())?;
-    assert_eq!(h.last(3)?, None);
-    assert_eq!(h.last(4), Err(Error::BadWidth));
-    for f in &frames[1..5] {
-        h.push(f.clone())?;
-    }
-    assert_eq!(h.push(frames[6].clone()), Err(Error::BadTick));
-    let ticks: Vec<_> = h.last(3)?.unwrap().iter().map(|f| f.tick).collect();
-    assert_eq!(ticks, [2, 3, 4]);
-    Ok(())
-}
-
-#[test]
-fn limit_one_and_invalid_widths() -> Result<(), Error> {
-    assert!(matches!(History::new(0), Err(Error::BadWidth)));
-    let mut h = History::new(1)?;
-    assert_eq!(h.last(0), Err(Error::BadWidth));
-    for f in trace() {
-        let t = f.tick;
-        h.push(f)?;
-        assert_eq!(h.frames.len(), 1);
-        assert_eq!(h.last(1)?.unwrap()[0].tick, t);
-    }
-    Ok(())
-}
-
-#[test]
-fn selector_switches_before_evaluation() -> Result<(), Error> {
-    let mut p = Pipeline::new(Driver::Selector)?;
-    let mut reports = Vec::new();
-    for f in trace() {
-        reports.push(p.step(f)?);
-    }
-    assert_eq!(reports[3].before, Phase::Transit);
-    assert_eq!(
-        reports[3].visit,
-        Visit {
-            phase: Phase::Inspecting,
-            entered: 3
-        }
-    );
-    assert_eq!(reports[3].rules.first(), Some(&("Camera", Verdict::Pass)));
-    assert_eq!(reports[6].visit.entered, 3);
-    Ok(())
-}
-
-#[test]
-fn guards_use_the_source_phase_once() -> Result<(), Error> {
-    let mut p = Pipeline::new(Driver::Guards)?;
-    let mut frames = trace();
-    frames[4].done = true;
-    for f in frames.into_iter().take(5) {
-        let r = p.step(f)?;
-        if r.tick == 3 {
-            assert_eq!(r.visit.phase, Phase::Transit);
-        }
-        if r.tick == 4 {
-            assert_eq!(r.decision, Decision::Change(Phase::Inspecting, "distance"));
-            assert_eq!(r.visit.entered, 4);
-            assert_eq!(r.visit.phase, Phase::Inspecting);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn each_driver_ignores_the_other_controls() -> Result<(), Error> {
-    use Phase::*;
+fn the_two_phase_logs_diverge() -> Result<(), InputError> {
     for (driver, expected) in [
         (
-            Driver::Selector,
+            selector as Driver,
             [
                 Idle, Transit, Transit, Inspecting, Inspecting, Inspecting, Inspecting, Idle,
                 Transit, Transit,
             ],
         ),
         (
-            Driver::Guards,
+            guards as Driver,
             [
                 Idle, Transit, Transit, Transit, Inspecting, Inspecting, Inspecting, Idle, Transit,
                 Inspecting,
             ],
         ),
     ] {
-        let mut p = Pipeline::new(driver)?;
-        for (mut f, phase) in trace().into_iter().zip(expected) {
-            match driver {
-                Driver::Selector => {
-                    f.start = !f.start;
-                    f.done = !f.done;
-                }
-                Driver::Guards => f.mode = Idle,
-            }
-            assert_eq!(p.step(f)?.visit.phase, phase);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn reentry_separates_the_two_windows() -> Result<(), Error> {
-    assert_eq!(nested_width(0, 3), Err(Error::BadWidth));
-    assert_eq!(nested_width(usize::MAX, 2), Err(Error::Overflow));
-    assert_eq!(required_frames()?, 6);
-    let mut p = Pipeline::new(Driver::Guards)?;
-    for f in trace() {
-        p.step(f)?;
-    }
-    assert_eq!(p.visit.entered, 9);
-    assert_eq!(p.settled(), Verdict::Warming);
-    assert_eq!(p.recent_pause(), Verdict::Pass);
-    Ok(())
-}
-
-#[test]
-fn check_inspection_reports() -> Result<(), Error> {
-    use Verdict::*;
-    for (driver, expected) in [
-        (
-            Driver::Selector,
-            vec![
-                (3, Warming, Warming),
-                (4, Warming, Warming),
-                (5, Fail, Fail),
-                (6, Pass, Pass),
-            ],
-        ),
-        (
-            Driver::Guards,
-            vec![
-                (4, Warming, Warming),
-                (5, Warming, Fail),
-                (6, Pass, Pass),
-                (9, Warming, Pass),
-            ],
-        ),
-    ] {
-        let mut p = Pipeline::new(driver)?;
+        let mut p = Pipeline::new(driver);
         let mut seen = Vec::new();
-        for f in trace() {
-            let r = p.step(f)?;
-            if r.visit.phase == Phase::Inspecting {
-                seen.push((r.tick, r.rules[1].1, r.rules[2].1));
+        for m in trip() {
+            if let Some(r) = p.handle(m)? {
+                seen.push(r.visit.phase);
             }
         }
         assert_eq!(seen, expected);
@@ -490,59 +452,196 @@ fn check_inspection_reports() -> Result<(), Error> {
     Ok(())
 }
 
-#[test]
-fn only_active_rules_execute() -> Result<(), Error> {
-    for (driver, expected) in [(Driver::Selector, 18), (Driver::Guards, 18)] {
-        let mut p = Pipeline::new(driver)?;
-        for f in trace() {
-            p.step(f)?;
+// 04 — Local and continuous windows
+const SLOW_SECONDS: u64 = 2;
+const ENDING_SPAN: u64 = 3;
+const NESTED: u64 = SLOW_SECONDS + ENDING_SPAN;
+const LOOKBACK: u64 = if RANGE_AGE > NESTED {
+    RANGE_AGE
+} else {
+    NESTED
+};
+fn slow_window(h: &History, t: u64, entered: u64, span: u64) -> Verdict {
+    let Some(first) = t.checked_sub(
+        SLOW_SECONDS
+            .checked_add(span)
+            .expect("fixed window spans fit u64"),
+    ) else {
+        return Warming;
+    };
+    if first < entered {
+        return Warming;
+    }
+    let mut run = 0;
+    let mut found = false;
+    for second in first..=t {
+        let Fresh(s) = h.speed.at(second, 1) else {
+            return Unknown;
+        };
+        if s.value <= 10 {
+            run += 1;
+        } else {
+            run = 0;
         }
-        assert_eq!(p.rule_calls.get(), expected);
+        if run > SLOW_SECONDS {
+            found = true;
+        }
+    }
+    if found { Pass } else { Fail }
+}
+
+fn counted(calls: &mut usize, run: impl FnOnce() -> Rule) -> Rule {
+    *calls += 1;
+    run()
+}
+fn active_rules(h: &History, visit: Visit, t: u64, calls: &mut usize) -> Vec<Rule> {
+    let mut rules = vec![counted(calls, || base_rule(h, visit.phase, t))];
+    if visit.phase == Inspecting {
+        rules.push(counted(calls, || {
+            ("Settled", slow_window(h, t, visit.entered, 0))
+        }));
+        rules.push(counted(calls, || {
+            ("Recent pause", slow_window(h, t, 0, ENDING_SPAN))
+        }));
+    }
+    rules
+}
+
+#[test]
+fn timer_and_reentry() -> Result<(), InputError> {
+    let mut p = Pipeline::new(guards);
+    let mut reports = Vec::new();
+    for m in trip() {
+        if let Some(r) = p.handle(m)? {
+            reports.push(r);
+        }
+    }
+    assert_eq!(reports[5].rules[1], ("Settled", Warming));
+    assert_eq!(reports[6].rules[1], ("Settled", Pass));
+    assert_eq!(
+        reports[9].rules,
+        [
+            ("Camera", Fail),
+            ("Settled", Warming),
+            ("Recent pause", Pass)
+        ]
+    );
+    Ok(())
+}
+#[test]
+fn a_gap_in_the_middle_matters() -> Result<(), InputError> {
+    let mut h = History::new();
+    h.accept(0, Speed(0))?;
+    h.accept(3, Speed(0))?;
+    h.close(3)?;
+    assert_eq!(slow_window(&h, 3, 1, 0), Unknown);
+    Ok(())
+}
+
+// 05 — Replay the same messages through both drivers
+fn replay(driver: Driver) -> Result<Vec<Report>, InputError> {
+    let mut p = Pipeline::new(driver);
+    let mut reports = Vec::new();
+    for m in trip() {
+        if let Some(report) = p.handle(m)? {
+            reports.push(report);
+        }
+    }
+    Ok(reports)
+}
+fn main() -> Result<(), InputError> {
+    for (name, driver) in [
+        ("Selector", selector as Driver),
+        ("Guards", guards as Driver),
+    ] {
+        for r in replay(driver)? {
+            println!(
+                "{name} {}s {:?} {:?} {:?}",
+                r.at, r.visit.phase, r.decision, r.rules
+            );
+        }
     }
     Ok(())
 }
 
 #[test]
-fn rejected_ticks_leave_state_intact() -> Result<(), Error> {
-    let mut p = Pipeline::new(Driver::Guards)?;
-    let mut frames = trace().into_iter();
-    p.step(frames.next().unwrap())?;
-    let visit = p.visit;
-    let calls = p.rule_calls.get();
-    let history = p.history.frames.clone();
-    let second = frames.next().unwrap();
-    assert_eq!(p.step(frames.next().unwrap()), Err(Error::BadTick));
-    assert_eq!((p.visit, p.rule_calls.get()), (visit, calls));
-    assert_eq!(p.history.frames, history);
-    assert_eq!(p.step(second)?.visit.phase, Phase::Transit);
+fn run_only_the_active_rules() -> Result<(), InputError> {
+    for driver in [selector as Driver, guards as Driver] {
+        let mut p = Pipeline::new(driver);
+        for m in trip() {
+            let before = p.calls;
+            let expected = match p.handle(m)? {
+                None => 0,
+                Some(r) if r.visit.phase == Inspecting => 3,
+                Some(_) => 1,
+            };
+            assert_eq!(p.calls - before, expected);
+        }
+        assert_eq!(p.calls, 18);
+        let visit = p.visit;
+        let speed = p.h.speed.0.clone();
+        assert_eq!(p.handle(Observe(9, Speed(0))), Err(InputError::Late));
+        assert_eq!(p.handle(Evaluate(9)), Err(InputError::Late));
+        assert_eq!(p.calls, 18);
+        assert_eq!(p.visit, visit);
+        assert_eq!(p.h.speed.0, speed);
+    }
     Ok(())
 }
-
 #[test]
-fn bounded_and_full_replay_agree() -> Result<(), Error> {
-    for driver in [Driver::Selector, Driver::Guards] {
-        let mut bounded = Pipeline::new(driver)?;
-        let mut full = Pipeline::new(driver)?;
-        full.history.limit = 1000;
-        full.history.full_prefix = true;
-        for (tick, mut f) in trace().into_iter().cycle().take(1000).enumerate() {
-            f.tick = tick;
-            let calls = bounded.rule_calls.get();
-            let actual = bounded.step(f.clone())?;
-            assert_eq!(actual, full.step(f)?);
-            assert_eq!(full.history.frames.len(), tick + 1);
-            assert!(bounded.history.frames.len() <= 6);
-            let inspecting = actual.visit.phase == Phase::Inspecting;
-            assert_eq!(
-                bounded.rule_calls.get() - calls,
-                if inspecting { 3 } else { 1 }
-            );
-            if inspecting && actual.visit.entered == tick {
-                assert_eq!(actual.rules[1], ("Settled", Verdict::Warming));
-            }
-            if driver == Driver::Guards && tick == 4 {
-                assert_eq!(*bounded.guard_reads.borrow(), ["distance", "distance"]);
-                assert_eq!(*bounded.rule_reads.borrow(), ["camera_ready"]);
+fn bounded_histories_agree_with_full_prefixes() -> Result<(), InputError> {
+    for driver in [selector as Driver, guards as Driver] {
+        let mut p = Pipeline::new(driver);
+        let mut all = History::new();
+        let mut visit = p.visit;
+        for offset in (0..1000).step_by(10) {
+            for message in trip() {
+                match message {
+                    Observe(at, e) => {
+                        let t = at + offset;
+                        p.handle(Observe(t, e))?;
+                        match e {
+                            Mode(v) => all.mode.push(t, v, usize::MAX)?,
+                            Start(v) => all.start.push(t, v, usize::MAX)?,
+                            Distance(v) => all.distance.push(t, v, usize::MAX)?,
+                            Done(v) => all.done.push(t, v, usize::MAX)?,
+                            Speed(v) => all.speed.push(t, v, usize::MAX)?,
+                            Camera(v) => all.camera.push(t, v, usize::MAX)?,
+                        }
+                    }
+                    Evaluate(at) => {
+                        let t = at + offset;
+                        let before = visit.phase;
+                        let decision = driver(&all, visit, t);
+                        if let Change(phase, _) = decision {
+                            visit = Visit { phase, entered: t };
+                        }
+                        let rules = active_rules(&all, visit, t, &mut 0);
+                        assert_eq!(
+                            p.handle(Evaluate(t))?,
+                            Some(Report {
+                                at: t,
+                                before,
+                                visit,
+                                decision,
+                                rules
+                            })
+                        );
+                    }
+                }
+                let h = &p.h;
+                assert!(
+                    [
+                        h.mode.0.len(),
+                        h.start.0.len(),
+                        h.distance.0.len(),
+                        h.done.0.len(),
+                        h.camera.0.len(),
+                        h.speed.0.len()
+                    ]
+                    .into_iter()
+                    .all(|n| n <= LIMIT)
+                );
             }
         }
     }

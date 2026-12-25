@@ -2,21 +2,23 @@
 
 **[Start with channels →](foundations/00-channels.md)**
 
-Start with one speed reading and build a monitor that waits for two seconds of slow movement. Then compare two ways to detect arrival in the streaming lab.
+A rangefinder reports at second 3. An encoder reading for second 4 has already arrived. Which values may the monitor use at 3? What makes it switch phases at 6 when both sensors are silent?
 
-A vehicle reports that it has arrived. Its distance sensor has only one near reading. Should the monitor switch to inspection rules now or wait? Write both versions, then follow an aircraft through takeoff, cruise and landing.
+All four tracks use the same two operations. **Observe** delivers one measurement to its own signal history. **Evaluate** closes a decision time, reads the channels required by the current phase and permits at most one transition. A producer can run ahead without changing an earlier decision.
 
-| Approach | Start here | What you build |
+| Track | Start here | What you build |
 |---|---|---|
-| [Foundations](foundations/README.md) | [00 · Name the channels](foundations/00-channels.md) | Samples, signals, frames, traces, held values and a timed phase guard |
-| [Streaming](streaming/README.md) | [00 · Build a ten-frame trace](streaming/00-frames.md) | A ring buffer and two ways to decide when to switch rules |
-| [Runtime enum](runtime/README.md) | [00 · Set up the aircraft replay](runtime/00-setup.md) | A six-phase monitor with timed guards and policy handoffs |
-| [Typestate](typestate/README.md) | [00 · Set up the aircraft replay](typestate/00-setup.md) | The same flight with legal edges checked by Rust |
+| [Foundations](foundations/README.md) | [00 · Name the channels](foundations/00-channels.md) | Independent producers, per-signal retention, freshness and a timer |
+| [Streaming](streaming/README.md) | [00 · Separate observations from decisions](streaming/00-events.md) | A single mode selector and per-phase guards over the same six signals |
+| [Runtime enum](runtime/README.md) | [00 · Bind three producers](runtime/00-setup.md) | A six-phase flight monitor with timed guards and policy handoffs |
+| [Typestate](typestate/README.md) | [00 · Bind three producers](typestate/00-setup.md) | The same flight with legal transitions checked by Rust |
 
 ## How to work through the chapters
 
-1. Pick a track. Each uses its own binary in `x_stl_phases/src/bin/`. The aircraft tracks share a flight scenario and can be completed independently.
-2. Follow the numbered edits in order. Run the checkpoint in your terminal from the workspace root. Keep earlier tests passing.
-3. If you get stuck, open one hint at a time. Each coding chapter ends with a folded solution. Foundations includes a [folded final program](foundations/complete.md). For the other tracks, the [runnable examples](../README.md#examples) let you compare results without touching your work.
+1. Use a separate practice binary per track under `x_stl_phases/src/bin/`. Start with Foundations or [resume at independent producers](foundations/03-trace.md).
+2. Follow each chapter’s numbered edits and run its checkpoint from the workspace root. Keep earlier tests passing. Open a hint before looking at the folded solution.
+3. Compare the [complete programs](../README.md#examples). Both aircraft tracks share the first two chapters. Their transition mechanisms diverge in [chapter 02](typestate/02-transitions.md).
 
-If you already finished streaming, start with the runtime enum. When you reach typestate you can reuse the [signal evaluator](runtime/01-signals.md) unchanged. The two implementations diverge at [chapter 02](typestate/02-transitions.md).
+## Assumptions to revisit in a live system
+
+Each coordinator owns one subject. Normalize clocks and units before routing. Within a channel the readings arrive in increasing timestamp order. Across channels they can interleave freely up to the buffer limits. A deadline rejects subsequent observations at or before that time. Choosing deadlines, handling overload and aligning clocks are separate concerns from evaluating a rule.

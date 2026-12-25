@@ -2,7 +2,8 @@
 
 [Chapters](README.md) · [Complete program](complete.md)
 
-1. **One numeric governor.** Replace mode with a scalar workload. Pick separate rising and falling thresholds on each edge. Replay values that jitter around a boundary. Does the current phase now affect how you interpret the same value?
-2. **Selective ingestion.** Keep a short history per channel. For each channel, derive which guards and continuous rules might need it before you can collect enough new samples. If the source was disconnected, report missing history explicitly. Never fill the gap with zeros.
-3. **Irregular arrivals.** Replace frame counts with elapsed time. Under zero-order hold, retain the last sample at or before the window boundary as well as newer samples. Without an event-rate bound, a time horizon alone cannot guarantee a fixed sample capacity. Decide how to report lost coverage before adding a hard cap.
-4. **Aircraft handoff.** Return to [the runtime enum guide](../runtime/README.md). Identify which flight rules require continuous history, which restart at entry, and where that guide pauses evaluation while a guard is pending. Contrast that with this lab's choice to keep evaluating the source phase.
+1. **Numeric selector.** Replace mode with workload. Choose separate rising and falling thresholds. Which previous phase determines the result near a boundary?
+2. **Per-channel budgets.** Give speed five seconds of history and distance two. For flags and mode, keep the last observation at the deadline plus queued future readings. Compare reports against the same unpruned trace.
+3. **Explicit overload.** Fill a queue with future readings. Test a retry after the next close and decide what to do if the first rejected observation has already become late.
+4. **Freshness experiment.** Remove the 5 s speed reading. Which verdicts change when the timer reaches 6 s? Try a delayed camera update after the deadline as well.
+5. **Aircraft handoff.** In the [runtime enum track](../runtime/README.md), identify rules that restart on entry and those that retain history. Compare what happens to the source phase when its guard is pending.

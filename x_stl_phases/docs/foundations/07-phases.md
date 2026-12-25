@@ -1,72 +1,107 @@
-# Foundations 07 — Switch phases and replay the trip
+# Foundations 07 — Orchestrate phase changes
 
-← [06 · Measure a rule over time](06-rules.md) · [Chapters](README.md) · [Complete program](complete.md) →
+← [06 · Combine evidence across signals](06-rules.md) · [Chapters](README.md) · [Complete program](complete.md) →
 
-**What you'll have at the end** — A two-state monitor that enters inspection at second 6 and leaves at second 8.
+**What you'll have at the end** — Drive a state machine with both sensor messages and timer decisions.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Keep chapters 00–06 and replace the empty `main`.
+**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Replace the empty `main` and add the coordinator and replay.
 
-A **phase** is the current state of a finite-state automaton. A **guard** is the condition for taking an edge. This machine has two states and makes at most one change for each accepted frame.
+## 1. Separate observation from decision
 
-| Current phase | Evidence | Next phase |
+Give the coordinator one `History` and one phase per vehicle. Handle `Observe` by calling `accept` only. Handle `Evaluate(t)` by closing time, evaluating the current phase’s guard and applying at most one transition. The replay supplies timer messages explicitly so tests need no wall clock.
+
+## 2. Change the dependencies when the phase changes
+
+| Current phase | Inputs read at evaluation | When to switch |
 |---|---|---|
-| Transit | Distance ≤ 2 m now and speed margin ≥ 0 over the last two seconds | Inspecting |
-| Inspecting | Distance > 2 m now | Transit |
-| Either | No matching edge, including missing required evidence | Stay put |
+| Transit | Fresh distance, then speed history if near | Arrival is proven |
+| Inspecting | Fresh distance only | Distance exceeds 2 m |
 
-Only speed needs to hold for two seconds. A speed violation during inspection does not itself cause departure. Keep computing the margin in both phases so the replay explains each decision. The [streaming track](../streaming/README.md) takes the next step and switches the active checks too.
+Start in Transit. In Inspecting, keep accepting encoder updates for later visits. Silence from the encoder cannot block a distance-only departure. Missing or expired range produces `Wait`. Save the phase **after** the decision in each report.
 
-## 1. Own the state
+## 3. Replay messages in this exact order
 
-Initialize `Monitor` in Transit with a history sized from `SLOW.seconds`. Give `step` ownership of one frame. Copy its time before pushing it. If the push fails, propagate the error before changing phase.
+Write `trip` as a vector of individual messages. For example, the first two items are `Observe(event(Rangefinder, 0, 9))` and `Evaluate(0)`. Each row below ends with a decision. A dash means the timer fires on its own.
 
-Type this outline once. Replace each `todo!()` as you work through the steps.
+| Observations in arrival order, written as sender(time, value) | Evaluate | Why |
+|---|---:|---|
+| Rangefinder(0, 9) | 0 | Far away. Speed is irrelevant. |
+| WheelEncoder(2, 30), WheelEncoder(4, 5), Rangefinder(3, 2) | 3 | Speed at 4 is in the future. Second 1 lacks coverage. |
+| Rangefinder(5, 1), WheelEncoder(5, 0) | 5 | The held speed at 3 was 30. |
+| — | 6 | The fast sample leaves the window. Enter inspection. |
+| — | 7 | Range is still fresh. Speed has expired and is irrelevant. |
+| — | 8 | Range has expired. Keep the phase and report Wait. |
+| Rangefinder(9, 5) | 9 | Leave inspection using range alone. |
+
+## 4. Replace the empty main
+
+Iterate in arrival order. Propagate input errors with `?`. Emit a report only for `Evaluate`. Print each result as `"{t}s  {phase:?}  {decision:?}"`. Keep this loop independent of how messages arrive. A real application can feed the same coordinator from multiple adapters and a timer.
+
+## Write the code
+
+Add this outline at file scope and fill in each placeholder in the order described above.
 
 ```rust
+// 07 — Orchestrate phases
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Transit,
     Inspecting,
 }
-struct Monitor {
+use Phase::{Inspecting, Transit};
+struct Coordinator {
     phase: Phase,
     history: History,
 }
-impl Monitor {
+impl Coordinator {
     fn new() -> Self { todo!() }
-    fn step(&mut self, f: Frame) -> Result<(Phase, Option<i64>), OutOfOrder> { todo!() }
+    fn evaluate(&mut self, t: u64) -> Result<Decision, InputError> { todo!() }
 }
-
-fn main() -> Result<(), OutOfOrder> { todo!() }
+enum Message {
+    Observe(Event),
+    Evaluate(u64),
+}
+fn trip() -> Vec<Message> { todo!() }
+fn replay() -> Result<Vec<(u64, Phase, Decision)>, InputError> { todo!() }
+fn main() -> Result<(), InputError> { todo!() }
 ```
-
-## 2. Choose one edge
-
-Read the held distance and the speed margin after the push. Match on the old phase and distance. Use a match guard for the speed condition. Assign the chosen phase once and return it with the margin.
-
-## 3. Replace the empty entry point
-
-In `main`, project the speed signal, print its sample count and unit, then feed the original frames in order. Print the time, resulting phase and signed margin after each step. Use `unknown` when evidence is missing. Return `Ok(())` after the loop.
 
 ## Check your work
 
-Add this test at file scope. Run the whole binary’s test suite from the workspace root.
+Add the following at file scope. Run the commands from the workspace root.
 
 ```rust
 #[test]
-fn arrive_then_leave() -> Result<(), OutOfOrder> {
-    use Phase::*;
-    let mut m = Monitor::new();
-    let mut phases = Vec::new();
-    for f in trip().0 {
-        phases.push(m.step(f)?.0);
-    }
+fn timers_and_phase_dependencies() -> Result<(), InputError> {
+    use Decision::*;
     assert_eq!(
-        phases,
+        replay()?,
         [
-            Transit, Transit, Transit, Transit, Transit, Inspecting, Transit
+            (0, Transit, Stay),
+            (3, Transit, Wait),
+            (5, Transit, Stay),
+            (6, Inspecting, Switch),
+            (7, Inspecting, Stay),
+            (8, Inspecting, Wait),
+            (9, Transit, Switch)
         ]
     );
+    Ok(())
+}
+#[test]
+fn same_time_sources_commute() -> Result<(), InputError> {
+    let a = event(Rangefinder, 5, 1);
+    let b = event(WheelEncoder, 5, 0);
+    for order in [[a, b], [b, a]] {
+        let mut c = Coordinator::new();
+        c.history.accept(event(WheelEncoder, 4, 5))?;
+        for e in order {
+            c.history.accept(e)?;
+        }
+        assert_eq!(c.evaluate(6)?, Decision::Switch);
+        assert_eq!(c.evaluate(6), Err(InputError::Late));
+        assert_eq!(c.phase, Inspecting);
+    }
     Ok(())
 }
 ```
@@ -76,75 +111,97 @@ cargo test -p x_stl_phases --bin foundations
 cargo run -p x_stl_phases --bin foundations
 ```
 
-The only Inspecting report is at second 6. Check that the transition back to Transit occurs at second 8.
+The two permutations at second 5 agree. Repeating an evaluation time fails without shifting the phase again.
 
-```text
-5 speed samples (cm/s)
-0s  Transit  speed margin unknown
-2s  Transit  speed margin -70
-3s  Transit  speed margin -70
-4s  Transit  speed margin -20
-5s  Transit  speed margin -20
-6s  Inspecting  speed margin +5
-8s  Transit  speed margin -50
-```
+<details><summary>Hint · What to watch for</summary>
 
-<details><summary>Hint · How does an unknown margin behave?</summary>
-
-`margin.is_some_and(|v| v >= 0)` is false for `None`. Avoid replacing a missing margin with zero, since zero passes this rule.
+Both sources can publish at second 5. Put the decision after both events and try reversing just those two observations.
 
 </details>
 
-<details><summary>Solution · Switch phases and replay the trip</summary>
+<details><summary>Solution · Orchestrate phase changes</summary>
 
-Keep the test above. Replace only this chapter’s implementation with the following code. This includes the new `main`.
+Keep the tests above. Replace this chapter’s outline with the following implementation.
 
 ```rust
-// 07 — Phases
+// 07 — Orchestrate phases
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Transit,
     Inspecting,
 }
-struct Monitor {
+use Phase::{Inspecting, Transit};
+struct Coordinator {
     phase: Phase,
     history: History,
 }
-impl Monitor {
+impl Coordinator {
     fn new() -> Self {
         Self {
-            phase: Phase::Transit,
-            history: History::new(SLOW.seconds),
+            phase: Transit,
+            history: History::new(),
         }
     }
-    fn step(&mut self, f: Frame) -> Result<(Phase, Option<i64>), OutOfOrder> {
-        let now = f.at;
-        self.history.push(f)?;
-        let distance = self.history.at(Distance, now);
-        let margin = SLOW.margin(&self.history);
-        self.phase = match (self.phase, distance) {
-            (Phase::Transit, Some(0..=2)) if margin.is_some_and(|m| m >= 0) => Phase::Inspecting,
-            (Phase::Inspecting, Some(d)) if d > 2 => Phase::Transit,
-            (current, _) => current,
+    fn evaluate(&mut self, t: u64) -> Result<Decision, InputError> {
+        self.history.close(t)?;
+        let trace = &self.history.trace;
+        let decision = match self.phase {
+            Transit => arrival(trace, t),
+            Inspecting => match trace.distance.at(t) {
+                Reading::Fresh(d) if d.value > 2 => Decision::Switch,
+                Reading::Fresh(_) => Decision::Stay,
+                _ => Decision::Wait,
+            },
         };
-        Ok((self.phase, margin))
+        if decision == Decision::Switch {
+            self.phase = match self.phase {
+                Transit => Inspecting,
+                Inspecting => Transit,
+            };
+        }
+        Ok(decision)
     }
 }
-
-fn main() -> Result<(), OutOfOrder> {
-    let trace = trip();
-    let speed = trace.signal(Speed)?;
-    println!(
-        "{} speed samples ({})",
-        speed.samples.len(),
-        speed.channel.unit()
-    );
-    let mut monitor = Monitor::new();
-    for f in trace.0 {
-        let t = f.at;
-        let (phase, margin) = monitor.step(f)?;
-        let value = margin.map_or_else(|| "unknown".to_owned(), |v| format!("{v:+}"));
-        println!("{t}s  {phase:?}  speed margin {value}");
+enum Message {
+    Observe(Event),
+    Evaluate(u64),
+}
+fn trip() -> Vec<Message> {
+    use Message::*;
+    vec![
+        Observe(event(Rangefinder, 0, 9)),
+        Evaluate(0),
+        Observe(event(WheelEncoder, 2, 30)),
+        Observe(event(WheelEncoder, 4, 5)),
+        Observe(event(Rangefinder, 3, 2)),
+        Evaluate(3),
+        Observe(event(Rangefinder, 5, 1)),
+        Observe(event(WheelEncoder, 5, 0)),
+        Evaluate(5),
+        Evaluate(6),
+        Evaluate(7),
+        Evaluate(8),
+        Observe(event(Rangefinder, 9, 5)),
+        Evaluate(9),
+    ]
+}
+fn replay() -> Result<Vec<(u64, Phase, Decision)>, InputError> {
+    let mut c = Coordinator::new();
+    let mut reports = Vec::new();
+    for message in trip() {
+        match message {
+            Message::Observe(e) => c.history.accept(e)?,
+            Message::Evaluate(t) => {
+                let decision = c.evaluate(t)?;
+                reports.push((t, c.phase, decision));
+            }
+        }
+    }
+    Ok(reports)
+}
+fn main() -> Result<(), InputError> {
+    for (t, phase, decision) in replay()? {
+        println!("{t}s  {phase:?}  {decision:?}");
     }
     Ok(())
 }
@@ -154,4 +211,4 @@ fn main() -> Result<(), OutOfOrder> {
 
 ---
 
-← [06 · Measure a rule over time](06-rules.md) · [Chapters](README.md) · [Complete program](complete.md) →
+← [06 · Combine evidence across signals](06-rules.md) · [Chapters](README.md) · [Complete program](complete.md) →

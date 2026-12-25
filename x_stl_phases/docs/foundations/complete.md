@@ -1,8 +1,8 @@
-# Foundations — Complete program
+# Foundations — Complete coordinator
 
-← [07 · Switch phases and replay the trip](07-phases.md) · [Chapters](README.md) · [Continue to streaming](../streaming/README.md) →
+← [07 · Orchestrate phase changes](07-phases.md) · [Chapters](README.md) · [Streaming comparison](../streaming/README.md)
 
-After writing `x_stl_phases/src/bin/foundations.rs` through chapter 07, run your implementation from the workspace root. Compare its output below before opening the folded solution.
+Run your practice binary from the workspace root. The complete implementation is folded below.
 
 ```sh
 cargo test -p x_stl_phases --bin foundations
@@ -12,17 +12,18 @@ cargo run -p x_stl_phases --bin foundations
 ## Expected replay
 
 ```text
-5 speed samples (cm/s)
-0s  Transit  speed margin unknown
-2s  Transit  speed margin -70
-3s  Transit  speed margin -70
-4s  Transit  speed margin -20
-5s  Transit  speed margin -20
-6s  Inspecting  speed margin +5
-8s  Transit  speed margin -50
+0s  Transit  Stay
+3s  Transit  Wait
+5s  Transit  Stay
+6s  Inspecting  Switch
+7s  Inspecting  Stay
+8s  Inspecting  Wait
+9s  Transit  Switch
 ```
 
-<details><summary>Solution · All eight chapters and tests</summary>
+The timer alone changes the phase at second 6. At second 9, the rangefinder alone ends inspection. Try removing the reading at second 5 from the wheel encoder. The coordinator then lacks fresh speed evidence at second 6.
+
+<details><summary>Solution · Complete program and tests</summary>
 
 ```rust
 // 00 — Channels
@@ -66,25 +67,27 @@ fn zero_is_an_observation() {
 #[derive(Debug, PartialEq, Eq)]
 struct OutOfOrder;
 
+use std::collections::VecDeque;
 struct Signal {
     channel: Channel,
-    samples: Vec<Sample>,
+    samples: VecDeque<Sample>,
 }
 impl Signal {
     fn new(channel: Channel) -> Self {
         Self {
             channel,
-            samples: Vec::new(),
+            samples: VecDeque::new(),
         }
     }
     fn push(&mut self, s: Sample) -> Result<(), OutOfOrder> {
-        if self.samples.last().is_some_and(|last| s.at <= last.at) {
+        if self.samples.back().is_some_and(|last| s.at <= last.at) {
             return Err(OutOfOrder);
         }
-        self.samples.push(s);
+        self.samples.push_back(s);
         Ok(())
     }
 }
+
 #[test]
 fn reject_backwards_time() -> Result<(), OutOfOrder> {
     let mut speed = Signal::new(Speed);
@@ -96,236 +99,312 @@ fn reject_backwards_time() -> Result<(), OutOfOrder> {
     Ok(())
 }
 
-// 03 — Frames and traces
-use std::collections::BTreeMap;
-#[derive(Debug, PartialEq, Eq)]
-struct Frame {
-    at: u64,
-    values: BTreeMap<Channel, u32>,
+// 03 — Independent producers
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Rangefinder,
+    WheelEncoder,
 }
-impl Frame {
-    fn new(at: u64, distance: Option<u32>, speed: Option<u32>) -> Self {
-        let mut values = BTreeMap::new();
-        if let Some(d) = distance {
-            values.insert(Distance, d);
+use Source::{Rangefinder, WheelEncoder};
+impl Source {
+    fn channel(self) -> Channel {
+        match self {
+            Rangefinder => Distance,
+            WheelEncoder => Speed,
         }
-        if let Some(s) = speed {
-            values.insert(Speed, s);
-        }
-        Self { at, values }
     }
 }
-struct Trace(Vec<Frame>);
+#[derive(Debug, Clone, Copy)]
+struct Event {
+    source: Source,
+    sample: Sample,
+}
+fn event(source: Source, at: u64, value: u32) -> Event {
+    Event {
+        source,
+        sample: Sample { at, value },
+    }
+}
+
+struct Trace {
+    distance: Signal,
+    speed: Signal,
+}
 impl Trace {
-    fn signal(&self, channel: Channel) -> Result<Signal, OutOfOrder> {
-        let mut result = Signal::new(channel);
-        for f in &self.0 {
-            if let Some(&value) = f.values.get(&channel) {
-                result.push(Sample { at: f.at, value })?;
-            }
+    fn new() -> Self {
+        Self {
+            distance: Signal::new(Distance),
+            speed: Signal::new(Speed),
         }
-        Ok(result)
     }
-}
-fn trip() -> Trace {
-    Trace(vec![
-        Frame::new(0, Some(9), Some(80)),
-        Frame::new(2, Some(3), Some(30)),
-        Frame::new(3, Some(2), None),
-        Frame::new(4, None, Some(5)),
-        Frame::new(5, Some(1), Some(0)),
-        Frame::new(6, Some(1), None),
-        Frame::new(8, Some(5), Some(60)),
-    ])
+    fn ingest(&mut self, e: Event) -> Result<(), OutOfOrder> {
+        let signal = match e.source.channel() {
+            Distance => &mut self.distance,
+            Speed => &mut self.speed,
+        };
+        signal.push(e.sample)
+    }
 }
 #[test]
-fn project_one_column() -> Result<(), OutOfOrder> {
-    let speed = trip().signal(Speed)?;
-    let times: Vec<_> = speed.samples.iter().map(|s| s.at).collect();
-    assert_eq!(times, [0, 2, 4, 5, 8]);
+fn independent_clocks() -> Result<(), OutOfOrder> {
+    let mut trace = Trace::new();
+    trace.ingest(event(WheelEncoder, 4, 5))?;
+    trace.ingest(event(Rangefinder, 3, 2))?;
+    trace.ingest(event(Rangefinder, 4, 1))?;
+    assert_eq!(trace.speed.samples.len(), 1);
+    assert_eq!(trace.distance.samples.len(), 2);
+    assert_eq!(trace.ingest(event(WheelEncoder, 3, 80)), Err(OutOfOrder));
     Ok(())
 }
 
-// 04 — History
-use std::collections::VecDeque;
+// 04 — Bounded history
+const LOOKBACK: u64 = 2;
+const BUFFER_LIMIT: usize = LOOKBACK as usize + 2;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+}
 struct History {
-    horizon: u64,
-    frames: VecDeque<Frame>,
+    trace: Trace,
+    closed: Option<u64>,
 }
 impl History {
-    fn new(horizon: u64) -> Self {
+    fn new() -> Self {
         Self {
-            horizon,
-            frames: VecDeque::new(),
+            trace: Trace::new(),
+            closed: None,
         }
     }
-    fn push(&mut self, f: Frame) -> Result<(), OutOfOrder> {
-        if self.frames.back().is_some_and(|last| f.at <= last.at) {
-            return Err(OutOfOrder);
+    fn accept(&mut self, e: Event) -> Result<(), InputError> {
+        if self.closed.is_some_and(|t| e.sample.at <= t) {
+            return Err(InputError::Late);
         }
-        let cutoff = f.at.saturating_sub(self.horizon);
-        self.frames.push_back(f);
-        // Keep the last frame at or before the cutoff, including held sparse values.
-        while self.frames.get(1).is_some_and(|next| next.at <= cutoff) {
-            if let Some(old) = self.frames.pop_front()
-                && let Some(first) = self.frames.front_mut()
-            {
-                for (channel, value) in old.values {
-                    first.values.entry(channel).or_insert(value);
-                }
+        let signal = match e.source.channel() {
+            Distance => &self.trace.distance,
+            Speed => &self.trace.speed,
+        };
+        if signal.samples.len() >= BUFFER_LIMIT {
+            return Err(InputError::Full);
+        }
+        self.trace.ingest(e).map_err(|_| InputError::OutOfOrder)
+    }
+    fn close(&mut self, t: u64) -> Result<(), InputError> {
+        if self.closed.is_some_and(|last| t <= last) {
+            return Err(InputError::Late);
+        }
+        let cutoff = t.saturating_sub(LOOKBACK);
+        for signal in [&mut self.trace.distance, &mut self.trace.speed] {
+            while signal.samples.get(1).is_some_and(|s| s.at <= cutoff) {
+                signal.samples.pop_front();
             }
         }
+        self.closed = Some(t);
         Ok(())
     }
 }
 #[test]
-fn preserve_the_left_boundary() -> Result<(), OutOfOrder> {
-    let mut h = History::new(2);
-    for f in trip().0.into_iter().take(5) {
-        h.push(f)?;
+fn prune_each_signal_separately() -> Result<(), InputError> {
+    let mut h = History::new();
+    h.accept(event(Rangefinder, 1, 2))?;
+    for t in 2..=5 {
+        h.accept(event(WheelEncoder, t, 5))?;
     }
-    let first = h.frames.front().unwrap();
-    assert_eq!(first.at, 3);
-    assert_eq!(first.values[&Speed], 30);
-    assert_eq!(h.frames.len(), 3);
-    assert_eq!(h.push(Frame::new(5, None, None)), Err(OutOfOrder));
-    assert_eq!(h.frames.front().unwrap().at, 3);
+    assert_eq!(h.accept(event(WheelEncoder, 6, 0)), Err(InputError::Full));
+    h.close(5)?;
+    assert_eq!(h.trace.speed.samples[0].at, 3);
+    assert_eq!(h.trace.distance.samples[0].at, 1);
+    assert_eq!(h.accept(event(Rangefinder, 4, 8)), Err(InputError::Late));
+    h.accept(event(WheelEncoder, 6, 0))?;
     Ok(())
 }
 
-// 05 — Zero-order hold
-impl History {
-    fn at(&self, channel: Channel, t: u64) -> Option<u32> {
-        let now = self.frames.back()?.at;
-        if t > now || t < now.saturating_sub(self.horizon) {
+// 05 — As-of lookup
+#[derive(Debug, PartialEq, Eq)]
+enum Reading {
+    Missing,
+    Stale(Sample),
+    Fresh(Sample),
+}
+impl Signal {
+    fn at(&self, t: u64) -> Reading {
+        let max_age = match self.channel {
+            Distance => 2,
+            Speed => 1,
+        };
+        match self.samples.iter().rev().find(|s| s.at <= t).copied() {
+            None => Reading::Missing,
+            Some(s) if t - s.at > max_age => Reading::Stale(s),
+            Some(s) => Reading::Fresh(s),
+        }
+    }
+}
+#[test]
+fn no_future_or_expired_values() -> Result<(), OutOfOrder> {
+    let mut speed = Signal::new(Speed);
+    let s = Sample { at: 4, value: 5 };
+    speed.push(s)?;
+    speed.push(Sample { at: 8, value: 60 })?;
+    assert_eq!(speed.at(3), Reading::Missing);
+    assert_eq!(speed.at(5), Reading::Fresh(s));
+    assert_eq!(speed.at(6), Reading::Stale(s));
+    Ok(())
+}
+
+// 06 — Coordinate a decision
+#[derive(Debug, PartialEq, Eq)]
+enum Decision {
+    Wait,
+    Stay,
+    Switch,
+}
+fn slow_margin(speed: &Signal, t: u64) -> Option<i64> {
+    let start = t.checked_sub(LOOKBACK)?;
+    let mut worst = i64::MAX;
+    for second in start..=t {
+        let Reading::Fresh(sample) = speed.at(second) else {
             return None;
-        }
-        self.frames
-            .iter()
-            .rev()
-            .filter(|f| f.at <= t)
-            .find_map(|f| f.values.get(&channel).copied())
+        };
+        worst = worst.min(10 - i64::from(sample.value));
+    }
+    Some(worst)
+}
+fn arrival(trace: &Trace, t: u64) -> Decision {
+    match trace.distance.at(t) {
+        Reading::Fresh(d) if d.value > 2 => Decision::Stay,
+        Reading::Fresh(_) => match slow_margin(&trace.speed, t) {
+            Some(m) if m >= 0 => Decision::Switch,
+            Some(_) => Decision::Stay,
+            None => Decision::Wait,
+        },
+        _ => Decision::Wait,
     }
 }
 #[test]
-fn hold_only_inside_coverage() -> Result<(), OutOfOrder> {
-    let mut h = History::new(2);
-    h.push(Frame::new(0, None, Some(80)))?;
-    h.push(Frame::new(3, Some(2), None))?;
-    assert_eq!(h.at(Speed, 1), Some(80));
-    assert_eq!(h.at(Distance, 1), None);
-    assert_eq!(h.at(Speed, 0), None);
-    assert_eq!(h.at(Speed, 4), None);
+fn evidence_must_cover_the_window() -> Result<(), OutOfOrder> {
+    let mut trace = Trace::new();
+    trace.ingest(event(Rangefinder, 5, 1))?;
+    trace.ingest(event(WheelEncoder, 4, 5))?;
+    assert_eq!(arrival(&trace, 6), Decision::Wait);
+    trace.ingest(event(WheelEncoder, 5, 0))?;
+    assert_eq!(slow_margin(&trace.speed, 6), Some(5));
+    assert_eq!(arrival(&trace, 6), Decision::Switch);
+    assert_eq!(arrival(&trace, 8), Decision::Wait);
     Ok(())
 }
 
-// 06 — Temporal rules
-#[derive(Clone, Copy)]
-struct Cap {
-    channel: Channel,
-    limit: u32,
-    seconds: u64,
-}
-const SLOW: Cap = Cap {
-    channel: Speed,
-    limit: 10,
-    seconds: 2,
-};
-impl Cap {
-    fn margin(self, h: &History) -> Option<i64> {
-        let now = h.frames.back()?.at;
-        let lo = now.checked_sub(self.seconds)?;
-        let score = |t| Some(i64::from(self.limit) - i64::from(h.at(self.channel, t)?));
-        let mut worst = score(lo)?;
-        for f in h.frames.iter().filter(|f| f.at > lo) {
-            worst = worst.min(score(f.at)?);
-        }
-        Some(worst)
-    }
-}
-#[test]
-fn the_left_edge_controls_the_margin() -> Result<(), OutOfOrder> {
-    let mut h = History::new(SLOW.seconds);
-    let mut margins = Vec::new();
-    for f in trip().0 {
-        h.push(f)?;
-        margins.push(SLOW.margin(&h));
-    }
-    assert_eq!(
-        margins,
-        [
-            None,
-            Some(-70),
-            Some(-70),
-            Some(-20),
-            Some(-20),
-            Some(5),
-            Some(-50)
-        ]
-    );
-    Ok(())
-}
-
-// 07 — Phases
+// 07 — Orchestrate phases
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Transit,
     Inspecting,
 }
-struct Monitor {
+use Phase::{Inspecting, Transit};
+struct Coordinator {
     phase: Phase,
     history: History,
 }
-impl Monitor {
+impl Coordinator {
     fn new() -> Self {
         Self {
-            phase: Phase::Transit,
-            history: History::new(SLOW.seconds),
+            phase: Transit,
+            history: History::new(),
         }
     }
-    fn step(&mut self, f: Frame) -> Result<(Phase, Option<i64>), OutOfOrder> {
-        let now = f.at;
-        self.history.push(f)?;
-        let distance = self.history.at(Distance, now);
-        let margin = SLOW.margin(&self.history);
-        self.phase = match (self.phase, distance) {
-            (Phase::Transit, Some(0..=2)) if margin.is_some_and(|m| m >= 0) => Phase::Inspecting,
-            (Phase::Inspecting, Some(d)) if d > 2 => Phase::Transit,
-            (current, _) => current,
+    fn evaluate(&mut self, t: u64) -> Result<Decision, InputError> {
+        self.history.close(t)?;
+        let trace = &self.history.trace;
+        let decision = match self.phase {
+            Transit => arrival(trace, t),
+            Inspecting => match trace.distance.at(t) {
+                Reading::Fresh(d) if d.value > 2 => Decision::Switch,
+                Reading::Fresh(_) => Decision::Stay,
+                _ => Decision::Wait,
+            },
         };
-        Ok((self.phase, margin))
+        if decision == Decision::Switch {
+            self.phase = match self.phase {
+                Transit => Inspecting,
+                Inspecting => Transit,
+            };
+        }
+        Ok(decision)
     }
 }
-#[test]
-fn arrive_then_leave() -> Result<(), OutOfOrder> {
-    use Phase::*;
-    let mut m = Monitor::new();
-    let mut phases = Vec::new();
-    for f in trip().0 {
-        phases.push(m.step(f)?.0);
+enum Message {
+    Observe(Event),
+    Evaluate(u64),
+}
+fn trip() -> Vec<Message> {
+    use Message::*;
+    vec![
+        Observe(event(Rangefinder, 0, 9)),
+        Evaluate(0),
+        Observe(event(WheelEncoder, 2, 30)),
+        Observe(event(WheelEncoder, 4, 5)),
+        Observe(event(Rangefinder, 3, 2)),
+        Evaluate(3),
+        Observe(event(Rangefinder, 5, 1)),
+        Observe(event(WheelEncoder, 5, 0)),
+        Evaluate(5),
+        Evaluate(6),
+        Evaluate(7),
+        Evaluate(8),
+        Observe(event(Rangefinder, 9, 5)),
+        Evaluate(9),
+    ]
+}
+fn replay() -> Result<Vec<(u64, Phase, Decision)>, InputError> {
+    let mut c = Coordinator::new();
+    let mut reports = Vec::new();
+    for message in trip() {
+        match message {
+            Message::Observe(e) => c.history.accept(e)?,
+            Message::Evaluate(t) => {
+                let decision = c.evaluate(t)?;
+                reports.push((t, c.phase, decision));
+            }
+        }
     }
+    Ok(reports)
+}
+fn main() -> Result<(), InputError> {
+    for (t, phase, decision) in replay()? {
+        println!("{t}s  {phase:?}  {decision:?}");
+    }
+    Ok(())
+}
+#[test]
+fn timers_and_phase_dependencies() -> Result<(), InputError> {
+    use Decision::*;
     assert_eq!(
-        phases,
+        replay()?,
         [
-            Transit, Transit, Transit, Transit, Transit, Inspecting, Transit
+            (0, Transit, Stay),
+            (3, Transit, Wait),
+            (5, Transit, Stay),
+            (6, Inspecting, Switch),
+            (7, Inspecting, Stay),
+            (8, Inspecting, Wait),
+            (9, Transit, Switch)
         ]
     );
     Ok(())
 }
-fn main() -> Result<(), OutOfOrder> {
-    let trace = trip();
-    let speed = trace.signal(Speed)?;
-    println!(
-        "{} speed samples ({})",
-        speed.samples.len(),
-        speed.channel.unit()
-    );
-    let mut monitor = Monitor::new();
-    for f in trace.0 {
-        let t = f.at;
-        let (phase, margin) = monitor.step(f)?;
-        let value = margin.map_or_else(|| "unknown".to_owned(), |v| format!("{v:+}"));
-        println!("{t}s  {phase:?}  speed margin {value}");
+#[test]
+fn same_time_sources_commute() -> Result<(), InputError> {
+    let a = event(Rangefinder, 5, 1);
+    let b = event(WheelEncoder, 5, 0);
+    for order in [[a, b], [b, a]] {
+        let mut c = Coordinator::new();
+        c.history.accept(event(WheelEncoder, 4, 5))?;
+        for e in order {
+            c.history.accept(e)?;
+        }
+        assert_eq!(c.evaluate(6)?, Decision::Switch);
+        assert_eq!(c.evaluate(6), Err(InputError::Late));
+        assert_eq!(c.phase, Inspecting);
     }
     Ok(())
 }

@@ -1,26 +1,20 @@
-# Streaming
+# Streaming — Compare two phase drivers
 
-[All approaches](../README.md) · [Start chapter 00](00-frames.md)
+[All tracks](../README.md) · [Start chapter 00](00-events.md)
 
-If channels, signals or traces are unfamiliar, start with [Foundations](../foundations/README.md). This track uses a new trace with one complete frame per second.
+At 3 s a vehicle says it is inspecting. The rangefinder has reported just one near observation. Should the monitor enter inspection now or wait? Build two drivers over the same independent signals and compare their choices at each deadline.
 
-At tick 3 a vehicle reports that it is inspecting a site. Its distance sensor has only one near reading. Build two monitors over the same frames and see which one waits for a second reading.
+Start with [Foundations](../foundations/README.md) if channels, source timestamps or the [Wait decision](../foundations/06-rules.md) are new to you. This lab keeps the coordinator and replaces numeric-only samples with typed queues. Every sender publishes independently. Times are normalized to integer seconds. Observations update one queue. Only the timer decides when the phase and active rules can change.
 
-Work in `x_stl_phases/src/bin/streaming.rs`. Each chapter builds on the previous one. Run the checkpoint before you move on. The folded answers show what to add or replace if you get stuck.
+Work in `x_stl_phases/src/bin/streaming.rs`. Add each chapter’s scaffold and tests, fill in the placeholders, then open the folded solution to compare. If you already wrote the synchronized version, preserve it separately and begin this trace at chapter 00.
 
-| Chapter | What changes | Rust practice |
-|---|---|---|
-| [00 · Build a ten-frame trace](00-frames.md) | A ten-frame fixture and your first passing test. | Structs, enums, tests |
-| [01 · Keep the last three frames](01-history.md) | A bounded queue that rejects bad ticks without losing a frame. | VecDeque, borrowing, Result |
-| [02 · Switch rules with one signal](02-selector.md) | A mode change that runs Camera on tick 3. | Ownership, match |
-| [03 · Give each phase its own guard](03-guards.md) | A second driver that waits until tick 4 to run Camera. | Exhaustive matching |
-| [04 · Size history for nested windows](04-windows.md) | A six-frame ring that answers two different questions about speed. | Checked arithmetic, iterators |
-| [05 · Replay both machines](05-replay.md) | Twenty reports and a count of the checks each driver ran. | Cell, test configuration |
+| Chapter | What you build |
+|---|---|
+| [00 · Separate observations from decisions](00-events.md) | Feed interleaved events and independent timer messages. |
+| [01 · Bound each signal independently](01-history.md) | Keep fresh evidence without peeking ahead or accepting late readings. |
+| [02 · Select a phase with one signal](02-selector.md) | Run the selected phase’s rule on the same decision that enters it. |
+| [03 · Give each phase its own guard](03-guards.md) | Compare a declared mode with an arrival confirmed by two observations. |
+| [04 · Size history for nested windows](04-windows.md) | Compare a visit-local rule with a continuous rule across re-entry. |
+| [05 · Replay both drivers](05-replay.md) | Verify the work done and compare bounded history with the full trace. |
 
-[Complete program](complete.md) · [Worked example](../../examples/streaming.rs) · [Further exercises](further.md)
-
-To preview the finished replay without editing your practice file, run this from the workspace root.
-
-```sh
-cargo run -p x_stl_phases --example streaming
-```
+[Complete replay and folded solution](complete.md) · [Further exercises](further.md)

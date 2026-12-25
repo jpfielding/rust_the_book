@@ -1,16 +1,22 @@
-# Typestate 05 — Hand off policies in flight
+# Typestate 05 — Replay a complete flight
 
-← [04 · Choose the active policies](04-policies.md) · [Chapters](README.md) · [Complete program](complete.md) →
+← [04 · Choose policies for the visit](04-policies.md) · [Chapters](README.md) · [Complete program](complete.md) →
 
-**What you'll have at the end** — A full flight with eight transitions, including a go-around.
+**What you'll have at the end** — Print eight handoffs, a speed violation and a go-around.
 
-**Before you start** — Continue from [04 · Choose the active policies](04-policies.md).
+**Before you start** — Continue from [04 · Choose policies for the visit](04-policies.md).
 
-**Where your code goes** — `x_stl_phases/src/bin/typestate.rs`. Update `Core`, add the reporting types and replace the empty `main`. Run commands from the workspace root.
+**Where your code goes** — `x_stl_phases/src/bin/typestate.rs`. Update `Core`, add the engine and replace the empty `main`.
 
-## 1. Compute the policy difference
+## 1. Commit the handoff in one place
 
-Write `compute_policy_handoff` using the old and new policy IDs. Preserve their order and omit shared IDs from both lists. Add `handoff: Option<PolicyHandoff>` to `Core`. Clear it in `ingest` and set it in `enter` only for a confirmed change from a known phase.
+Add `handoff: Option<PolicyHandoff>` to `Core`. At the beginning of `candidate`, clear it with `self.handoff = None;`. In `enter`, inside the existing `if from != Unknown` branch, add this assignment.
+
+```rust
+self.handoff = Some(compute_policy_handoff(from, to, &standing()));
+```
+
+Define the diff below. Preserve the declaration order of IDs. Omit any shared rule from both lists. Use the same path for expected moves and unexpected jumps.
 
 ```rust
 #[derive(Debug, Clone)]
@@ -22,14 +28,16 @@ struct PolicyHandoff {
     activated: Vec<Name>,
     always_on_standing: usize,
 }
+fn compute_policy_handoff(from: FlightPhase, to: FlightPhase, rules: &Rules) -> PolicyHandoff {
+    todo!()
+}
 ```
 
-## 2. Evaluate after stamping
-
-Build `PolicyEngine::step` around `Machine::feed` with a three-second hold. Turn margins into verdicts in `assess`. Pause session checks while a candidate is pending. Otherwise use the visit entry as their epoch. Evaluate standing checks from the flight start on every frame. Collect both sets in `StepReport`.
+## 2. Evaluate only on a timer
 
 ```rust
 struct StepReport {
+    waiting: bool,
     phase: FlightPhase,
     pending: Option<FlightPhase>,
     handoff: Option<PolicyHandoff>,
@@ -39,162 +47,145 @@ struct StepReport {
 struct PolicyEngine {
     machine: Machine,
 }
+fn assess(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> RuleEval { todo!() }
 impl PolicyEngine {
-    fn step(&mut self, f: SampleFrame) -> StepReport { todo!() }
+    fn evaluate(&mut self, t: Timestamp) -> Result<StepReport, InputError> { todo!() }
 }
 ```
 
-## 3. Replace the empty main
+Call `self.machine.evaluate(t, 3)?`. Read the confirmed phase and stamped history. Pause session rules when waiting or pending. Otherwise evaluate the active session from `entered`. Evaluate standing rules from `start` even when session rules pause. Map missing results according to chapter 04. The supplied windows are single-level.
 
-First replay the departure test below. Print time, phase, pending target, handoff and rule verdicts. Extend the flight through climb, cruise, descent, approach, a go-around, a second approach and landing. For each new candidate include another qualifying sample three seconds later.
+## 3. Wire the input loop
 
-<details><summary>Flight inputs · Use these rows for an exact replay</summary>
+Replace your empty `main`. Let `Observe` call `engine.machine.observe` only. Let `Evaluate` call `engine.evaluate` and print the resulting phase, pending target, waiting flag, optional handoff and checks. Propagate input errors with `?`. A rejected observation must never create a decision.
 
-Each tuple is (second, altitude, vertical rate, ground speed). Use this loop inside `main` and fill in the printing yourself.
+<details><summary>Replay fixture · Add this function before running the flight test</summary>
 
 ```rust
-let mut engine = PolicyEngine::default();
-    for (t, a, r, g) in [
-        (0, 0., 0., 20.),
-        (6, 0., 0., 25.),
-        (10, 120., 1200., 135.),
-        (11, 220., 1400., 150.),
-        (13, 500., 1500., 170.),
-        (21, 4000., 1200., 210.),
-        (22, 4500., 1200., 265.),
-        (23, 10200., 1000., 270.),
-        (26, 12000., 1000., 300.),
-        (30, 30000., 0., 420.),
-        (33, 30000., 0., 420.),
-        (40, 20000., -1200., 350.),
-        (43, 17000., -1200., 310.),
-        (50, 8000., -700., 200.),
-        (53, 6000., -700., 190.),
-        (60, 1100., 600., 150.),
-        (63, 1400., 1000., 165.),
-        (70, 1800., -700., 150.),
-        (73, 1200., -700., 140.),
-        (80, 0., 0., 20.),
-        (83, 0., 0., 15.),
-    ] {
-        let report = engine.step(frame(t, a, r, g));
-        // Print the report here.
-    }
+fn flight() -> Vec<Message> {
+    vec![
+        reading(Gps, 0, 20.),
+        reading(Altimeter, 0, 0.),
+        reading(Variometer, 0, 0.),
+        Evaluate(0),
+        reading(Gps, 6, 25.),
+        reading(Altimeter, 5, 0.),
+        reading(Variometer, 6, 0.),
+        Evaluate(6),
+        reading(Variometer, 10, 1200.),
+        reading(Altimeter, 10, 120.),
+        reading(Gps, 10, 135.),
+        Evaluate(10),
+        reading(Gps, 11, 150.),
+        Evaluate(11),
+        Evaluate(13),
+        reading(Altimeter, 18, 4000.),
+        reading(Variometer, 17, 1200.),
+        reading(Gps, 20, 210.),
+        Evaluate(21),
+        reading(Gps, 22, 265.),
+        Evaluate(22),
+        reading(Altimeter, 23, 10200.),
+        reading(Variometer, 23, 1000.),
+        Evaluate(23),
+        Evaluate(26),
+        reading(Gps, 29, 420.),
+        reading(Altimeter, 30, 30000.),
+        reading(Variometer, 30, 0.),
+        Evaluate(30),
+        Evaluate(33),
+        reading(Altimeter, 37, 25000.),
+        reading(Variometer, 37, -1200.),
+        reading(Gps, 36, 350.),
+        Evaluate(40),
+        reading(Altimeter, 44, 8000.),
+        reading(Gps, 44, 200.),
+        reading(Variometer, 43, -700.),
+        Evaluate(47),
+        reading(Variometer, 50, 600.),
+        reading(Altimeter, 49, 1100.),
+        reading(Gps, 50, 150.),
+        Evaluate(53),
+        reading(Variometer, 56, -700.),
+        reading(Altimeter, 57, 1200.),
+        reading(Gps, 56, 140.),
+        Evaluate(59),
+        reading(Altimeter, 62, 0.),
+        reading(Gps, 62, 20.),
+        Evaluate(65),
+    ]
+}
 ```
 
 </details>
 
-## 4. Add a regression test
+## 4. Follow the departure
 
-Place this test at file scope. The folded solution includes it too. Keep one copy of each definition if you use the solution.
+A GPS message at 6 arrives before altitude at 5. A climb first registers at 10. Only GPS updates at 11. The deadline at 13 confirms departure from the three histories. At 22 GPS alone moves the speed above the cap. Compare the expected handoff times in the test before running the full replay.
+
+## Check your work
+
+Add the tests below at file scope. Keep one copy of each test. Run these commands from the workspace root.
 
 ```rust
 #[test]
-fn departure_and_speed() {
-    let mut e = PolicyEngine::default();
-    e.step(frame(0, 0., 0., 20.));
-    assert_eq!(
-        e.step(frame(6, 0., 0., 25.)).checks["phase-taxi-speed"].0,
-        Satisfied(20.)
-    );
-    for f in [frame(10, 120., 1200., 135.), frame(11, 220., 1400., 150.)] {
-        assert_eq!(e.step(f).checks["phase-taxi-speed"].0, Paused);
+fn complete_flight() -> Result<(), InputError> {
+    let mut engine = PolicyEngine::default();
+    let mut changes = vec![];
+    for msg in flight() {
+        match msg {
+            Observe(src, s) => engine.machine.observe(src, s)?,
+            Evaluate(t) => {
+                let r = engine.evaluate(t)?;
+                if let Some(d) = r.handoff {
+                    changes.push((t, d.to, d.kind));
+                }
+                match t {
+                    6 => assert_eq!(r.checks["phase-taxi-speed"].0, Satisfied(20.)),
+                    10 | 11 => assert_eq!(r.checks["phase-taxi-speed"].0, Paused),
+                    13 => assert_eq!(r.checks["phase-dep-speed-cap"].0, WarmingUp),
+                    21 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Satisfied(40.)),
+                    22 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Violated(-15.)),
+                    _ => {}
+                }
+            }
+        }
     }
-    let r = e.step(frame(13, 500., 1500., 170.));
-    assert_eq!(r.checks["phase-dep-speed-cap"].0, WarmingUp);
     assert_eq!(
-        r.checks["phase-climb-positive-rate"],
-        (Satisfied(1300.), Live)
+        changes,
+        [
+            (13, DepartureClimb, Nominal),
+            (26, EnrouteClimb, Nominal),
+            (33, Cruise, Nominal),
+            (40, EnrouteDescent, Nominal),
+            (47, TerminalApproach, Nominal),
+            (53, DepartureClimb, GoAround),
+            (59, TerminalApproach, Nominal),
+            (65, Surface, Nominal)
+        ]
     );
-    let r = e.step(frame(21, 4000., 1200., 210.));
-    assert_eq!(r.checks["phase-dep-speed-cap"].0, Satisfied(40.));
-    assert_eq!(r.checks["phase-dep-climb-rate"].0, Satisfied(1000.));
-    let r = e.step(frame(22, 4500., 1200., 265.));
-    for id in ["terminal-speed-cap", "phase-dep-speed-cap"] {
-        assert_eq!(r.checks[id], (Violated(-15.), Live));
-    }
+    Ok(())
 }
 ```
-
-## Check your work
 
 ```sh
 cargo test -p x_stl_phases --bin typestate
 cargo run -p x_stl_phases --bin typestate
 ```
 
-At second 22 both speed checks report −15. The full replay prints eight handoffs and finishes on Surface.
+The monitor pauses taxi checks at 10 and 11. Departure begins at 13. The speed cap has margin +40 at 21 and −15 at 22.
 
-## Compare your work
+<details><summary>Hint · What to check first</summary>
 
-<details><summary>Hint 1 · Reasoning</summary>
-
-A standing rule can still see a violation from the preceding visit.
+Clear the handoff at the beginning of each decision. Otherwise a quiet timer tick repeats the previous transition.
 
 </details>
 
-<details><summary>Hint 2 · Rust APIs</summary>
+<details><summary>Solution · Replay a complete flight</summary>
 
-Use `std::mem::take` to move a defaultable machine out of a mutable reference.
-
-</details>
-
-<details><summary>Hint 3 · Design</summary>
-
-Store the handoff for one frame. A report owns its snapshot even after the next ingest clears the event.
-
-</details>
-
-<details><summary>Solution · Commit a handoff and replay the flight</summary>
-
-Replace the old `Core` declaration and its first `impl Core` block with the updated versions at the start of this answer. Keep the separate `evidence` implementation from chapter 03. Append everything starting at `PolicyHandoff`, including its derive attribute, at file scope. Remove the empty `main` from chapter 00. Use the Cargo commands above.
-
-Both legal and anomalous transitions reach `Core::enter`. That single operation resets the session epoch and records the handoff. The next input clears the event so it prints once. The policy engine evaluates standing rules from the start of the flight. The ten-second retention floor covers the longest supplied policy. Increase it if you add a longer or nested rule.
+Make the three edits to `Core` in step 1 first. Keep the other machine methods and remove the empty main. The block includes this chapter’s tests and replaces its partial snippets.
 
 ```rust
-#[derive(Default)]
-struct Core {
-    handoff: Option<PolicyHandoff>,
-    history: History,
-    start: Option<Timestamp>,
-    entered: Option<Timestamp>,
-    previous: Option<FlightPhase>,
-    pending: Option<FlightPhase>,
-    transitions: Vec<(Timestamp, FlightPhase, FlightPhase, TransitionKind, f64)>,
-}
-impl Core {
-    fn ingest(&mut self, f: SampleFrame, hold: u64) -> FlightPhase {
-        let t = f.t;
-        self.start.get_or_insert(t);
-        let has_alt = f.values.contains_key("alt_baro");
-        self.history.push(f, sec(10.max(hold)).0);
-        self.pending = None;
-        self.handoff = None;
-        if has_alt {
-            classify_phase(&self.history, t)
-        } else {
-            Unknown
-        }
-    }
-    fn enter(&mut self, from: FlightPhase, to: FlightPhase, rho: f64) {
-        let t = self.history.0.back().unwrap().t;
-        self.entered = Some(t);
-        if from != Unknown {
-            self.handoff = Some(compute_policy_handoff(from, to, &standing()));
-            self.previous = Some(from);
-            self.transitions
-                .push((t, from, to, classify_transition(from, to), rho));
-        }
-    }
-    fn stamp(&mut self, p: FlightPhase) {
-        let f = self.history.0.back_mut().unwrap();
-        f.values.insert("flight_phase_id", p.id());
-        f.values.insert(
-            "flight_phase_prev_id",
-            self.previous.unwrap_or(Unknown).id(),
-        );
-    }
-}
 #[derive(Debug, Clone)]
 struct PolicyHandoff {
     from: FlightPhase,
@@ -219,6 +210,7 @@ fn compute_policy_handoff(from: FlightPhase, to: FlightPhase, rules: &Rules) -> 
     }
 }
 struct StepReport {
+    waiting: bool,
     phase: FlightPhase,
     pending: Option<FlightPhase>,
     handoff: Option<PolicyHandoff>,
@@ -226,7 +218,8 @@ struct StepReport {
 }
 fn assess(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> RuleEval {
     match eval_at(f, h, t, epoch) {
-        None => WarmingUp,
+        None if matches!(f, Historically(w,_)|Once(w,_) if t.saturating_sub(epoch)<*w) => WarmingUp,
+        None => Unavailable,
         Some(r) if r < 0. => Violated(r),
         Some(r) => Satisfied(r),
     }
@@ -236,13 +229,12 @@ struct PolicyEngine {
     machine: Machine,
 }
 impl PolicyEngine {
-    fn step(&mut self, f: SampleFrame) -> StepReport {
-        let t = f.t;
-        self.machine = std::mem::take(&mut self.machine).feed(f, 3);
+    fn evaluate(&mut self, t: Timestamp) -> Result<StepReport, InputError> {
+        self.machine.evaluate(t, 3)?;
         let (phase, c) = self.machine.view();
         let mut checks = BTreeMap::new();
         for (id, rule) in sessions(phase) {
-            let value = if c.pending.is_some() {
+            let value = if c.waiting || c.pending.is_some() {
                 Paused
             } else {
                 assess(&rule, &c.history, t, c.entered.unwrap())
@@ -256,50 +248,13 @@ impl PolicyEngine {
                 (value, rule_activity(&rule, value, phase, &c.history, t)),
             );
         }
-        StepReport {
+        Ok(StepReport {
+            waiting: c.waiting,
             phase,
             pending: c.pending,
             handoff: c.handoff.clone(),
             checks,
-        }
-    }
-}
-fn main() {
-    let mut engine = PolicyEngine::default();
-    for (t, a, r, g) in [
-        (0, 0., 0., 20.),
-        (6, 0., 0., 25.),
-        (10, 120., 1200., 135.),
-        (11, 220., 1400., 150.),
-        (13, 500., 1500., 170.),
-        (21, 4000., 1200., 210.),
-        (22, 4500., 1200., 265.),
-        (23, 10200., 1000., 270.),
-        (26, 12000., 1000., 300.),
-        (30, 30000., 0., 420.),
-        (33, 30000., 0., 420.),
-        (40, 20000., -1200., 350.),
-        (43, 17000., -1200., 310.),
-        (50, 8000., -700., 200.),
-        (53, 6000., -700., 190.),
-        (60, 1100., 600., 150.),
-        (63, 1400., 1000., 165.),
-        (70, 1800., -700., 150.),
-        (73, 1200., -700., 140.),
-        (80, 0., 0., 20.),
-        (83, 0., 0., 15.),
-    ] {
-        let report = engine.step(frame(t, a, r, g));
-        println!("{t:>3}s {:?} pending {:?}", report.phase, report.pending);
-        if let Some(d) = report.handoff {
-            println!(
-                "SEAMLESS HANDOFF {:?} -> {:?} {:?} -{:?} +{:?} ({} standing)",
-                d.from, d.to, d.kind, d.retired, d.activated, d.always_on_standing
-            );
-        }
-        for (id, (v, activity)) in report.checks {
-            println!("  {id} {v:?} {activity:?}");
-        }
+        })
     }
 }
 #[test]
@@ -335,49 +290,145 @@ fn shared_rule_survives() {
         ]
     );
 }
-#[test]
-fn departure_and_speed() {
-    let mut e = PolicyEngine::default();
-    e.step(frame(0, 0., 0., 20.));
-    assert_eq!(
-        e.step(frame(6, 0., 0., 25.)).checks["phase-taxi-speed"].0,
-        Satisfied(20.)
-    );
-    for f in [frame(10, 120., 1200., 135.), frame(11, 220., 1400., 150.)] {
-        assert_eq!(e.step(f).checks["phase-taxi-speed"].0, Paused);
+fn flight() -> Vec<Message> {
+    vec![
+        reading(Gps, 0, 20.),
+        reading(Altimeter, 0, 0.),
+        reading(Variometer, 0, 0.),
+        Evaluate(0),
+        reading(Gps, 6, 25.),
+        reading(Altimeter, 5, 0.),
+        reading(Variometer, 6, 0.),
+        Evaluate(6),
+        reading(Variometer, 10, 1200.),
+        reading(Altimeter, 10, 120.),
+        reading(Gps, 10, 135.),
+        Evaluate(10),
+        reading(Gps, 11, 150.),
+        Evaluate(11),
+        Evaluate(13),
+        reading(Altimeter, 18, 4000.),
+        reading(Variometer, 17, 1200.),
+        reading(Gps, 20, 210.),
+        Evaluate(21),
+        reading(Gps, 22, 265.),
+        Evaluate(22),
+        reading(Altimeter, 23, 10200.),
+        reading(Variometer, 23, 1000.),
+        Evaluate(23),
+        Evaluate(26),
+        reading(Gps, 29, 420.),
+        reading(Altimeter, 30, 30000.),
+        reading(Variometer, 30, 0.),
+        Evaluate(30),
+        Evaluate(33),
+        reading(Altimeter, 37, 25000.),
+        reading(Variometer, 37, -1200.),
+        reading(Gps, 36, 350.),
+        Evaluate(40),
+        reading(Altimeter, 44, 8000.),
+        reading(Gps, 44, 200.),
+        reading(Variometer, 43, -700.),
+        Evaluate(47),
+        reading(Variometer, 50, 600.),
+        reading(Altimeter, 49, 1100.),
+        reading(Gps, 50, 150.),
+        Evaluate(53),
+        reading(Variometer, 56, -700.),
+        reading(Altimeter, 57, 1200.),
+        reading(Gps, 56, 140.),
+        Evaluate(59),
+        reading(Altimeter, 62, 0.),
+        reading(Gps, 62, 20.),
+        Evaluate(65),
+    ]
+}
+fn main() -> Result<(), InputError> {
+    let mut engine = PolicyEngine::default();
+    for msg in flight() {
+        if let Evaluate(t) = msg {
+            let report = engine.evaluate(t)?;
+            println!(
+                "{t:>3}s {:?} pending {:?} waiting {}",
+                report.phase, report.pending, report.waiting
+            );
+            if let Some(d) = report.handoff {
+                println!(
+                    "HANDOFF {:?} -> {:?} {:?} -{:?} +{:?} ({} standing)",
+                    d.from, d.to, d.kind, d.retired, d.activated, d.always_on_standing
+                );
+            }
+            for (id, (v, activity)) in report.checks {
+                println!("  {id} {v:?} {activity:?}");
+            }
+        } else if let Observe(src, s) = msg {
+            engine.machine.observe(src, s)?;
+        }
     }
-    let r = e.step(frame(13, 500., 1500., 170.));
-    assert_eq!(r.checks["phase-dep-speed-cap"].0, WarmingUp);
-    assert_eq!(
-        r.checks["phase-climb-positive-rate"],
-        (Satisfied(1300.), Live)
-    );
-    let r = e.step(frame(21, 4000., 1200., 210.));
-    assert_eq!(r.checks["phase-dep-speed-cap"].0, Satisfied(40.));
-    assert_eq!(r.checks["phase-dep-climb-rate"].0, Satisfied(1000.));
-    let r = e.step(frame(22, 4500., 1200., 265.));
-    for id in ["terminal-speed-cap", "phase-dep-speed-cap"] {
-        assert_eq!(r.checks[id], (Violated(-15.), Live));
-    }
+    Ok(())
 }
 #[test]
-fn approach_and_jump() {
+fn complete_flight() -> Result<(), InputError> {
+    let mut engine = PolicyEngine::default();
+    let mut changes = vec![];
+    for msg in flight() {
+        match msg {
+            Observe(src, s) => engine.machine.observe(src, s)?,
+            Evaluate(t) => {
+                let r = engine.evaluate(t)?;
+                if let Some(d) = r.handoff {
+                    changes.push((t, d.to, d.kind));
+                }
+                match t {
+                    6 => assert_eq!(r.checks["phase-taxi-speed"].0, Satisfied(20.)),
+                    10 | 11 => assert_eq!(r.checks["phase-taxi-speed"].0, Paused),
+                    13 => assert_eq!(r.checks["phase-dep-speed-cap"].0, WarmingUp),
+                    21 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Satisfied(40.)),
+                    22 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Violated(-15.)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_eq!(
+        changes,
+        [
+            (13, DepartureClimb, Nominal),
+            (26, EnrouteClimb, Nominal),
+            (33, Cruise, Nominal),
+            (40, EnrouteDescent, Nominal),
+            (47, TerminalApproach, Nominal),
+            (53, DepartureClimb, GoAround),
+            (59, TerminalApproach, Nominal),
+            (65, Surface, Nominal)
+        ]
+    );
+    Ok(())
+}
+#[test]
+fn stale_gap_and_unexpected_jump() -> Result<(), InputError> {
     let mut e = PolicyEngine::default();
-    e.step(frame(0, 1500., -700., 235.));
-    let r = e.step(frame(8, 1200., -700., 235.));
-    assert_eq!(r.checks["phase-terminal-speed-cap"].0, Satisfied(15.));
-    assert_eq!(r.checks["phase-approach-speed-envelope"].0, Violated(-15.));
-    e.step(frame(9, 1100., 600., 150.));
-    let r = e.step(frame(12, 1400., 1000., 165.));
-    assert_eq!(r.handoff.unwrap().kind, GoAround);
-    assert_eq!(r.checks["phase-dep-climb-rate"].0, WarmingUp);
-    let mut e = PolicyEngine::default();
-    e.step(frame(0, 0., 0., 15.));
-    e.step(frame(5, 32000., 0., 440.));
-    let d = e.step(frame(8, 32000., 0., 440.)).handoff.unwrap();
-    assert_eq!(d.kind, AnomalousJump);
-    assert_eq!(d.retired, ["phase-taxi-speed"]);
-    assert_eq!(d.activated, ["phase-cruise-level-hold"]);
+    for (src, value) in [(Gps, 20.), (Altimeter, 0.)] {
+        e.machine.observe(src, Sample { at: 0, value })?;
+    }
+    e.evaluate(0)?;
+    let stale = e.evaluate(12)?;
+    assert!(stale.waiting);
+    assert_eq!(stale.checks["vertical-rate-envelope"].0, Unavailable);
+    e.machine.observe(
+        Altimeter,
+        Sample {
+            at: 13,
+            value: 32000.,
+        },
+    )?;
+    e.machine
+        .observe(Variometer, Sample { at: 13, value: 0. })?;
+    assert_eq!(e.evaluate(15)?.phase, Surface);
+    let r = e.evaluate(16)?;
+    assert_eq!(r.handoff.unwrap().kind, AnomalousJump);
+    assert_eq!(r.phase, Cruise);
+    Ok(())
 }
 ```
 
@@ -385,4 +436,4 @@ fn approach_and_jump() {
 
 ---
 
-← [04 · Choose the active policies](04-policies.md) · [Chapters](README.md) · [Complete program](complete.md) →
+← [04 · Choose policies for the visit](04-policies.md) · [Chapters](README.md) · [Complete program](complete.md) →

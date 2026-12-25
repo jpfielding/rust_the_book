@@ -1,12 +1,12 @@
-# Runtime enum 04 — Choose the active policies
+# Runtime enum 04 — Choose policies for the visit
 
-← [03 · Wait for sustained evidence](03-hysteresis.md) · [Chapters](README.md) · [05 · Hand off policies in flight](05-flight.md) →
+← [03 · Confirm a change on a timer](03-hysteresis.md) · [Chapters](README.md) · [05 · Replay a complete flight](05-flight.md) →
 
-**What you'll have at the end** — A policy set for each phase and a way to explain inactive rules.
+**What you'll have at the end** — Separate visit-local checks from continuous rules.
 
-**Before you start** — Continue from [03 · Wait for sustained evidence](03-hysteresis.md).
+**Before you start** — Continue from [03 · Confirm a change on a timer](03-hysteresis.md).
 
-**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Add the policy definitions and gate analysis alongside the machine. Run commands from the workspace root.
+**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Append rule definitions and the activity calculation.
 
 ## 1. Build two lists of formulas
 
@@ -49,6 +49,7 @@ struct PhasePolicySet {
 enum RuleEval {
     Paused,
     WarmingUp,
+    Unavailable,
     Satisfied(f64),
     Violated(f64),
 }
@@ -65,9 +66,15 @@ fn rule_activity(f: &Formula, v: RuleEval, p: FlightPhase,
                  h: &History, t: Timestamp) -> RuleActivity { todo!() }
 ```
 
-## 4. Add a regression test
+## 4. Distinguish unavailable evidence from warm-up
 
-Place this test at file scope. The folded solution includes it too. Keep one copy of each definition if you use the solution.
+The first decision starts the standing epoch. Each confirmed entry starts a session epoch. A window reaching before its epoch is `WarmingUp`. A full window with a missing or stale reading is `Unavailable`. Keep the channel histories running in both cases. Chapter 05 implements this distinction in `assess`.
+
+To exercise gates in Cruise, submit separate altitude, vertical-rate and speed observations, then evaluate once. The test uses synthetic verdicts to isolate gate logic from the temporal evaluator.
+
+## Check your work
+
+Add the tests below at file scope. Keep one copy of each test. Run these commands from the workspace root.
 
 ```rust
 #[test]
@@ -79,15 +86,19 @@ fn gates() {
     );
     assert_eq!(policies(DepartureClimb, &rules, false).ids.len(), 1);
     assert_eq!(policies(Cruise, &rules, true).always_on_standing, 2);
-    let m = Machine::default().feed(frame(0, 30000., 0., 420.), 0);
+    let mut m = Machine::default();
+    for (src, value) in [(Altimeter, 30000.), (Variometer, 0.), (Gps, 420.)] {
+        m.observe(src, Sample { at: 0, value }).unwrap();
+    }
+    m.evaluate(0, 0).unwrap();
     let (p, c) = m.view();
     let states: Vec<_> = rules
         .iter()
-        .map(|(_, f)| rule_activity(f, Satisfied(1.), p, &c.history, sec(0)))
+        .map(|(_, f)| rule_activity(f, Satisfied(1.), p, &c.history, 0))
         .collect();
     assert_eq!(states, [Live, Armed, Dormant, Dormant]);
     assert_eq!(
-        rule_activity(&rules[2].1, Violated(-1.), p, &c.history, sec(0)),
+        rule_activity(&rules[2].1, Violated(-1.), p, &c.history, 0),
         Live
     );
     assert_eq!(
@@ -100,37 +111,21 @@ fn gates() {
 }
 ```
 
-## Check your work
-
 ```sh
 cargo test -p x_stl_phases --bin runtime
 ```
 
-The six sets contain 1, 3, 1, 1, 1 and 3 IDs. Cruise activities are Live, Armed, Dormant and Dormant.
+The six phase sets contain 1, 3, 1, 1, 1 and 3 IDs. A past violation remains visible after exit.
 
-## Compare your work
+<details><summary>Hint · What to check first</summary>
 
-<details><summary>Hint 1 · Reasoning</summary>
-
-An unconstrained branch of Or can succeed outside the named phase.
+Use the policy gate to select IDs. A violation takes precedence over the current gate when deciding what to display.
 
 </details>
 
-<details><summary>Hint 2 · Rust APIs</summary>
+<details><summary>Solution · Choose policies for the visit</summary>
 
-Try `retain` for intersection and `sort` followed by `dedup` for union.
-
-</details>
-
-<details><summary>Hint 3 · Design</summary>
-
-Return `Option<Vec<FlightPhase>>` from `required_phases`. An empty intersection and an unconstrained expression mean different things.
-
-</details>
-
-<details><summary>Solution · Derive active policies from formulas</summary>
-
-Append this block. Inspect the two kinds of membership separately. Session rules belong to one visit. Standing rules can retain a violation across the change even when their phase gate is now dormant. The gate determines which IDs appear in a handoff, while the verdict also affects the activity shown to the reader.
+Append the policy code below. The block includes this chapter’s tests and replaces its partial snippets.
 
 ```rust
 type Rules = Vec<(Name, Formula)>;
@@ -274,6 +269,7 @@ fn policies(p: FlightPhase, rules: &Rules, enabled: bool) -> PhasePolicySet {
 enum RuleEval {
     Paused,
     WarmingUp,
+    Unavailable,
     Satisfied(f64),
     Violated(f64),
 }
@@ -324,15 +320,19 @@ fn gates() {
     );
     assert_eq!(policies(DepartureClimb, &rules, false).ids.len(), 1);
     assert_eq!(policies(Cruise, &rules, true).always_on_standing, 2);
-    let m = Machine::default().feed(frame(0, 30000., 0., 420.), 0);
+    let mut m = Machine::default();
+    for (src, value) in [(Altimeter, 30000.), (Variometer, 0.), (Gps, 420.)] {
+        m.observe(src, Sample { at: 0, value }).unwrap();
+    }
+    m.evaluate(0, 0).unwrap();
     let (p, c) = m.view();
     let states: Vec<_> = rules
         .iter()
-        .map(|(_, f)| rule_activity(f, Satisfied(1.), p, &c.history, sec(0)))
+        .map(|(_, f)| rule_activity(f, Satisfied(1.), p, &c.history, 0))
         .collect();
     assert_eq!(states, [Live, Armed, Dormant, Dormant]);
     assert_eq!(
-        rule_activity(&rules[2].1, Violated(-1.), p, &c.history, sec(0)),
+        rule_activity(&rules[2].1, Violated(-1.), p, &c.history, 0),
         Live
     );
     assert_eq!(
@@ -349,4 +349,4 @@ fn gates() {
 
 ---
 
-← [03 · Wait for sustained evidence](03-hysteresis.md) · [Chapters](README.md) · [05 · Hand off policies in flight](05-flight.md) →
+← [03 · Confirm a change on a timer](03-hysteresis.md) · [Chapters](README.md) · [05 · Replay a complete flight](05-flight.md) →

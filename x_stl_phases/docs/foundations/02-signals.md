@@ -1,6 +1,6 @@
 # Foundations 02 — Build a signal
 
-← [01 · Record a sample](01-samples.md) · [Chapters](README.md) · [03 · Read a trace by row or column](03-trace.md) →
+← [01 · Record a sample](01-samples.md) · [Chapters](README.md) · [03 · Route independent producers](03-trace.md) →
 
 **What you'll have at the end** — A time-ordered sequence for one channel that rejects duplicate and reversed timestamps.
 
@@ -95,4 +95,4 @@ impl Signal {
 
 ---
 
-← [01 · Record a sample](01-samples.md) · [Chapters](README.md) · [03 · Read a trace by row or column](03-trace.md) →
+← [01 · Record a sample](01-samples.md) · [Chapters](README.md) · [03 · Route independent producers](03-trace.md) →

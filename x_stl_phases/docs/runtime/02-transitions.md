@@ -1,16 +1,16 @@
-# Runtime enum 02 — Classify a flight and change phase
+# Runtime enum 02 — Classify and commit one phase
 
-← [01 · Read a signal between samples](01-signals.md) · [Chapters](README.md) · [03 · Wait for sustained evidence](03-hysteresis.md) →
+← [01 · Keep and query separate histories](01-signals.md) · [Chapters](README.md) · [03 · Confirm a change on a timer](03-hysteresis.md) →
 
-**What you'll have at the end** — A monitor that stamps the current and previous phase on each frame.
+**What you'll have at the end** — Change phase only when the coordinator closes time.
 
-**Before you start** — Continue from [01 · Read a signal between samples](01-signals.md).
+**Before you start** — Continue from [01 · Keep and query separate histories](01-signals.md).
 
-**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Keep the evaluator. Add the flight model and state machine. Run commands from the workspace root.
+**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Keep the input code. Add the phase machine and its public operations.
 
-## 1. Choose a candidate
+## 1. Classify at the deadline
 
-Define `FlightPhase` with `Unknown = -1` and the six IDs in the [flight reference](reference.md). Implement `phase_guard` using the formulas from chapter 01. In `classify_phase`, remember the first zero margin while looking for a positive one. Test 10,000 feet at exactly 250 feet per minute before adding state.
+Define the six phases, Unknown and the four transition kinds using the [flight reference](reference.md). Give the phases numeric IDs and an `id` method. Implement `phase_guard` as a formula per phase. Use `eval_at` at the decision time. Prefer a positive margin. Keep the first zero as a fallback in the reference order. Missing evidence for one candidate does not disqualify a different candidate whose own inputs are fresh.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -38,20 +38,9 @@ impl FlightPhase {
         self as i8 as f64
     }
 }
-```
-
-```rust
 fn phase_guard(p: FlightPhase) -> Formula { todo!() }
 fn classify_phase(h: &History, t: Timestamp) -> FlightPhase { todo!() }
-```
 
-Start with Surface. Express the two comparisons as `And(vec![Atom("alt_baro", Lt, 50.), Atom("gs", Lt, 45.)])`. Build the other five before testing the boundary. At 10,000 feet and +250 feet per minute, Cruise wins the tie.
-
-## 2. Classify edges and store one visit
-
-Implement `classify_transition` over phase pairs. Count 30 distinct directed pairs. Then add `Core` holding history, first and entry timestamps, previous and pending phases, and a transition log. Write `ingest` to push the new frame and return a candidate. For now `evidence` evaluates just the current guard. In `enter`, record a change only when leaving a known phase. In `stamp`, write both IDs onto the newest frame.
-
-```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TransitionKind {
     Nominal,
@@ -61,9 +50,16 @@ enum TransitionKind {
 }
 use TransitionKind::*;
 fn classify_transition(a: FlightPhase, b: FlightPhase) -> TransitionKind { todo!() }
+```
 
+Run `boundaries_and_edges` below. The 30 directed pairs split into 16 legal edges and 14 unexpected jumps.
+
+## 2. Store the visit independently of telemetry
+
+```rust
 #[derive(Default)]
 struct Core {
+    waiting: bool,
     history: History,
     start: Option<Timestamp>,
     entered: Option<Timestamp>,
@@ -72,18 +68,19 @@ struct Core {
     transitions: Vec<(Timestamp, FlightPhase, FlightPhase, TransitionKind, f64)>,
 }
 impl Core {
-    fn ingest(&mut self, f: SampleFrame, hold: u64) -> FlightPhase { todo!() }
+    fn now(&self) -> Timestamp { todo!() }
+    fn candidate(&mut self) -> FlightPhase { todo!() }
     fn enter(&mut self, from: FlightPhase, to: FlightPhase, rho: f64) { todo!() }
     fn stamp(&mut self, p: FlightPhase) { todo!() }
     fn evidence(&self, target: FlightPhase, hold: u64) -> Option<f64> { todo!() }
 }
 ```
 
-Keep at least `10.max(hold)` seconds of history for the upcoming rules. A missing altitude in the incoming frame gives an Unknown candidate. Keep the confirmed visit until you can classify another frame.
+1. Read `now` from `history.closed`. The dispatcher must close time before calling these methods. Set `start` on the first decision. Clear pending on each decision and mark `waiting` when no phase can be classified.
+2. For now, `evidence` evaluates the target guard just at the deadline. On entry reset `entered`. Log a transition and update `previous` only when leaving a known phase.
+3. Stamp `flight_phase_id` and `flight_phase_prev_id` as two derived signals at the decision time, using −1 for no previous phase. Write them directly into the internal queues after closing time. External senders cannot publish these keys.
 
-## 3. Commit one change
-
-Give `PhaseAutomaton` a `current` phase and a `Core`. In `step`, ingest first. For a different known candidate, ask for evidence, commit once and finally stamp the frame. Keep the last confirmed visit when the candidate is unknown. Use a zero-second hold for the first replay.
+## 3. Commit at most one transition
 
 ```rust
 #[derive(Default)]
@@ -92,65 +89,96 @@ struct PhaseAutomaton {
     current: FlightPhase,
 }
 impl PhaseAutomaton {
-    fn step(&mut self, f: SampleFrame, hold: u64) { todo!() }
+    fn step(&mut self, hold: u64) { todo!() }
 }
 ```
 
-## 4. Expose the replay interface
+Classify once. Keep the current phase if the candidate is Unknown or unchanged. For a different known candidate, enter on confirmed evidence or record the pending target. Stamp after the decision. First acquisition establishes a visit without logging an edge.
 
-Alias `PhaseAutomaton` as `Machine`. Implement `feed` by taking ownership, calling `step` and returning the machine. Return the phase and a shared reference to `Core` from `view`. This lets both aircraft editions use the same replay tests.
+## 4. Give the machine a common interface
 
-## 5. Add a regression test
+Use `type Machine = PhaseAutomaton`. Implement `core_mut` to borrow the core, `advance_closed` to call `step` and return the machine, and `view` to return the current phase and a shared core reference. This interface also works with a move-consuming typestate machine.
 
-Place this test at file scope. The folded solution includes it too. Keep one copy of each definition if you use the solution.
+
+## 5. Connect observation and evaluation
+
+Implement these operations on `Machine`.
+
+```rust
+impl Machine {
+    fn observe(&mut self, source: Source, s: Sample) -> Result<(), InputError> { todo!() }
+    fn evaluate(&mut self, t: Timestamp, hold: u64) -> Result<(), InputError> { todo!() }
+}
+```
+
+`observe` only calls `accept`. In `evaluate`, close the deadline **before** taking ownership with `std::mem::take`. Advance and put the result back. The test below supplies vertical rate at 5 before altitude at 4. Both are visible at 5, with the held GPS reading from 0.
+
+## Check your work
+
+Add the tests below at file scope. Keep one copy of each test. Run these commands from the workspace root.
 
 ```rust
 #[test]
-fn instant() {
-    let m = Machine::default()
-        .feed(frame(0, 0., 0., 15.), 0)
-        .feed(frame(5, 120., 900., 135.), 0);
+fn boundaries_and_edges() {
+    for (alt, r, gs, p) in [
+        (10000., 250., 200., Cruise),
+        (10000., 251., 200., EnrouteClimb),
+        (50., 0., 40., TerminalApproach),
+    ] {
+        let mut h = History::default();
+        for (source, value) in [(Gps, gs), (Altimeter, alt), (Variometer, r)] {
+            h.accept(source, Sample { at: 0, value }).unwrap();
+        }
+        assert_eq!(classify_phase(&h, 0), p);
+    }
+    let mut counts = [0; 4];
+    for a in FlightPhase::RIBBON {
+        for b in FlightPhase::RIBBON {
+            if a != b {
+                counts[classify_transition(a, b) as usize] += 1;
+            }
+        }
+    }
+    assert_eq!(counts, [13, 1, 2, 14]);
+}
+
+#[test]
+fn instant() -> Result<(), InputError> {
+    let mut m = Machine::default();
+    m.observe(Gps, Sample { at: 0, value: 15. })?;
+    m.observe(Altimeter, Sample { at: 0, value: 0. })?;
+    m.evaluate(0, 0)?;
+    assert_eq!(m.view().0, Surface);
+    m.observe(Variometer, Sample { at: 5, value: 900. })?;
+    m.observe(Altimeter, Sample { at: 4, value: 120. })?;
+    assert_eq!(m.view().0, Surface);
+    m.evaluate(5, 0)?;
     let (p, c) = m.view();
     assert_eq!(p, DepartureClimb);
     assert_eq!(c.transitions.len(), 1);
-    assert_eq!(c.history.get(sec(5), "flight_phase_prev_id"), Some(0.));
-    assert_eq!(c.history.get(sec(5), "flight_phase_id"), Some(1.));
+    assert_eq!(c.history.get(5, "flight_phase_prev_id"), Some(0.));
+    assert_eq!(c.history.get(5, "flight_phase_id"), Some(1.));
+    assert_eq!(m.evaluate(5, 0), Err(InputError::Late));
+    assert_eq!(m.view().0, DepartureClimb);
+    Ok(())
 }
 ```
-
-## Check your work
 
 ```sh
 cargo test -p x_stl_phases --bin runtime
 ```
 
-The second frame carries current ID 1 and previous ID 0. Only one transition is logged.
+The phase stays Surface until evaluation at 5, when it changes exactly once. Repeating that decision returns Late.
 
-## Compare your work
+<details><summary>Hint · What to check first</summary>
 
-<details><summary>Hint 1 · Reasoning</summary>
-
-Separate initial acquisition from a transition between two known states.
+Call `close` before `mem::take` so an invalid decision cannot replace the monitor with its default.
 
 </details>
 
-<details><summary>Hint 2 · Rust APIs</summary>
+<details><summary>Solution · Classify and commit one phase</summary>
 
-Use `Default` with a `#[default]` variant for Unknown.
-
-</details>
-
-<details><summary>Hint 3 · Design</summary>
-
-`Machine::feed(self, f: SampleFrame, hold: u64) -> Self` lets the replay own one machine at a time.
-
-</details>
-
-<details><summary>Solution · Acquire and stamp the first phase</summary>
-
-Append this block. Pass zero seconds to reproduce instantaneous transitions. The newest observation chooses the candidate, then the machine stamps the confirmed phase. The example treats a frame without altitude as an unknown candidate and keeps any previously confirmed visit. It assumes increasing timestamps and finite input values.
-
-The mutable automaton handles the state change. The small consuming `feed` adapter gives both editions the same test harness. Initial acquisition skips the transition log.
+Append this code. Chapter 03 will replace the last `impl Core` containing just `evidence`. The block includes this chapter’s tests and replaces its partial snippets.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -238,6 +266,7 @@ fn classify_transition(a: FlightPhase, b: FlightPhase) -> TransitionKind {
 }
 #[derive(Default)]
 struct Core {
+    waiting: bool,
     history: History,
     start: Option<Timestamp>,
     entered: Option<Timestamp>,
@@ -246,20 +275,21 @@ struct Core {
     transitions: Vec<(Timestamp, FlightPhase, FlightPhase, TransitionKind, f64)>,
 }
 impl Core {
-    fn ingest(&mut self, f: SampleFrame, hold: u64) -> FlightPhase {
-        let t = f.t;
+    fn candidate(&mut self) -> FlightPhase {
+        let t = self.now();
         self.start.get_or_insert(t);
-        let has_alt = f.values.contains_key("alt_baro");
-        self.history.push(f, sec(10.max(hold)).0);
         self.pending = None;
-        if has_alt {
-            classify_phase(&self.history, t)
-        } else {
-            Unknown
-        }
+        self.waiting = false;
+
+        let target = classify_phase(&self.history, t);
+        self.waiting = target == Unknown;
+        target
+    }
+    fn now(&self) -> Timestamp {
+        self.history.closed.expect("evaluate closes time first")
     }
     fn enter(&mut self, from: FlightPhase, to: FlightPhase, rho: f64) {
-        let t = self.history.0.back().unwrap().t;
+        let t = self.now();
         self.entered = Some(t);
         if from != Unknown {
             self.previous = Some(from);
@@ -268,12 +298,20 @@ impl Core {
         }
     }
     fn stamp(&mut self, p: FlightPhase) {
-        let f = self.history.0.back_mut().unwrap();
-        f.values.insert("flight_phase_id", p.id());
-        f.values.insert(
-            "flight_phase_prev_id",
-            self.previous.unwrap_or(Unknown).id(),
-        );
+        let at = self.now();
+        for (name, value) in [
+            ("flight_phase_id", p.id()),
+            (
+                "flight_phase_prev_id",
+                self.previous.unwrap_or(Unknown).id(),
+            ),
+        ] {
+            self.history
+                .signals
+                .entry(name)
+                .or_default()
+                .push_back(Sample { at, value });
+        }
     }
 }
 #[test]
@@ -283,7 +321,11 @@ fn boundaries_and_edges() {
         (10000., 251., 200., EnrouteClimb),
         (50., 0., 40., TerminalApproach),
     ] {
-        assert_eq!(Core::default().ingest(frame(0, alt, r, gs), 0), p);
+        let mut h = History::default();
+        for (source, value) in [(Gps, gs), (Altimeter, alt), (Variometer, r)] {
+            h.accept(source, Sample { at: 0, value }).unwrap();
+        }
+        assert_eq!(classify_phase(&h, 0), p);
     }
     let mut counts = [0; 4];
     for a in FlightPhase::RIBBON {
@@ -301,8 +343,8 @@ struct PhaseAutomaton {
     current: FlightPhase,
 }
 impl PhaseAutomaton {
-    fn step(&mut self, f: SampleFrame, hold: u64) {
-        let target = self.core.ingest(f, hold);
+    fn step(&mut self, hold: u64) {
+        let target = self.core.candidate();
         if target != self.current && target != Unknown {
             if let Some(rho) = self.core.evidence(target, hold) {
                 self.core.enter(self.current, target, rho);
@@ -316,28 +358,52 @@ impl PhaseAutomaton {
 }
 type Machine = PhaseAutomaton;
 impl Machine {
-    fn feed(mut self, f: SampleFrame, hold: u64) -> Self {
-        self.step(f, hold);
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+    fn advance_closed(mut self, hold: u64) -> Self {
+        self.step(hold);
         self
     }
     fn view(&self) -> (FlightPhase, &Core) {
         (self.current, &self.core)
     }
 }
+impl Machine {
+    fn observe(&mut self, source: Source, s: Sample) -> Result<(), InputError> {
+        self.core_mut().history.accept(source, s)
+    }
+    fn evaluate(&mut self, t: Timestamp, hold: u64) -> Result<(), InputError> {
+        // Validate before moving a typed monitor out of the caller.
+        self.core_mut().history.close(t)?;
+        let current = std::mem::take(self);
+        *self = current.advance_closed(hold);
+        Ok(())
+    }
+}
 #[test]
-fn instant() {
-    let m = Machine::default()
-        .feed(frame(0, 0., 0., 15.), 0)
-        .feed(frame(5, 120., 900., 135.), 0);
+fn instant() -> Result<(), InputError> {
+    let mut m = Machine::default();
+    m.observe(Gps, Sample { at: 0, value: 15. })?;
+    m.observe(Altimeter, Sample { at: 0, value: 0. })?;
+    m.evaluate(0, 0)?;
+    assert_eq!(m.view().0, Surface);
+    m.observe(Variometer, Sample { at: 5, value: 900. })?;
+    m.observe(Altimeter, Sample { at: 4, value: 120. })?;
+    assert_eq!(m.view().0, Surface);
+    m.evaluate(5, 0)?;
     let (p, c) = m.view();
     assert_eq!(p, DepartureClimb);
     assert_eq!(c.transitions.len(), 1);
-    assert_eq!(c.history.get(sec(5), "flight_phase_prev_id"), Some(0.));
-    assert_eq!(c.history.get(sec(5), "flight_phase_id"), Some(1.));
+    assert_eq!(c.history.get(5, "flight_phase_prev_id"), Some(0.));
+    assert_eq!(c.history.get(5, "flight_phase_id"), Some(1.));
+    assert_eq!(m.evaluate(5, 0), Err(InputError::Late));
+    assert_eq!(m.view().0, DepartureClimb);
+    Ok(())
 }
 impl Core {
     fn evidence(&self, target: FlightPhase, _hold: u64) -> Option<f64> {
-        let t = self.history.0.back()?.t;
+        let t = self.now();
         eval_at(&phase_guard(target), &self.history, t, t)
     }
 }
@@ -347,4 +413,4 @@ impl Core {
 
 ---
 
-← [01 · Read a signal between samples](01-signals.md) · [Chapters](README.md) · [03 · Wait for sustained evidence](03-hysteresis.md) →
+← [01 · Keep and query separate histories](01-signals.md) · [Chapters](README.md) · [03 · Confirm a change on a timer](03-hysteresis.md) →

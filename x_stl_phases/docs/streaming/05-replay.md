@@ -1,331 +1,126 @@
-# Streaming 05 — Replay both machines
+# Streaming 05 — Replay both drivers
 
 ← [04 · Size history for nested windows](04-windows.md) · [Chapters](README.md) · [Complete program](complete.md) →
 
-**What you'll have at the end** — Twenty reports and a count of the checks each driver ran.
+**Goal** — Verify the work done and compare bounded history with the full trace.
 
-**Before you start** — Continue from [04 · Size history for nested windows](04-windows.md).
+Work in `x_stl_phases/src/bin/streaming.rs`. Keep the earlier tests and apply the edits below.
 
-**Where your code goes** — `x_stl_phases/src/bin/streaming.rs`. Replace `main` and add instrumentation to the existing pipeline. Run commands from the workspace root.
+## 1. Count executions at the point of dispatch
 
-## 1. Separate reads from evaluations
+Add `calls: usize` to `Pipeline` and initialize it to zero in `new`. In `handle`, pass `&mut self.calls` as the fourth argument to `active_rules`. This borrows a different field from the history. Replace chapter 04’s `active_rules` with the one below and implement `counted`. Increment the counter before calling the closure once. Wrap each rule separately so a Warming result still counts. The driver is outside the count. The counter here measures one finite replay. A long-running application would need an overflow policy.
 
-Print one line per tick per driver. Include guard reads and rule reads separately. At Guards tick 4 expect distance for the transition, camera readiness for Camera, and two warming temporal rules. At tick 7 expect done and speed. No inspection rule should execute at tick 7.
+## 2. Drive the replay
 
-Start by retaining all raw frames while dispatching only active rules. Then try dropping speed samples outside Inspecting. Replay tick 9. Which fact can you no longer prove? Restore correctness by keeping speed continuously. Raw input retention, guard selection and rule execution are three separate decisions.
+Replace the empty `main`. Implement `replay` with a fresh pipeline for the requested driver. Loop through `trip()` in arrival order, propagate errors with `?` and collect only reports. In `main`, run selector and guards over the identical fixture. Print the driver, deadline, phase, decision and rule verdicts. Expect ten reports per driver. Four Inspecting deadlines per driver add eight checks to the ten base checks.
 
-## 2. Connect the replay loop
+## 3. Test the storage policy separately
 
-Replace the empty `main` with a function returning `Result<(), Error>`. Construct one pipeline per driver before the loop. Iterate over `trace()` once. Give a clone to the first pipeline and move the original into the second. Print each report with `Debug` and return `Ok(())`. Run `cargo run -p x_stl_phases --bin streaming`. Expect 20 reports.
+The long test sends 100 copies of the scenario with shifted timestamps. The reference stores every raw observation without pruning. It shares the driver and evaluator with the bounded version, so this comparison isolates storage errors. Keep the earlier hand-calculated tests for the rule semantics. A rejected input must preserve the visit, samples and count.
 
-Add a field named `rule_calls` to `Pipeline` and initialize it to zero in `new`. Make it a test-only counter using `std::cell::Cell<usize>` on each pipeline. Increment it at the start of each rule evaluation, including a Warming result. Guard decisions are separate. If the counter lives behind `#[cfg(test)]`, apply the same attribute to its initialization and accesses. Use the same technique to record the signal names at the actual reads.
+## Write the code
+
+Add the following items at file scope, replacing the items identified above. Fill each `todo!()` yourself.
 
 ```rust
-#[test]
-fn only_active_rules_execute() -> Result<(), Error> {
-    for (driver, expected) in [(Driver::Selector, 18), (Driver::Guards, 18)] {
-        let mut p = Pipeline::new(driver)?;
-        for f in trace() { p.step(f)?; }
-        assert_eq!(p.rule_calls.get(), expected);
-    }
-    Ok(())
+fn counted(calls: &mut usize, run: impl FnOnce() -> Rule) -> Rule {
+    todo!()
+}
+fn active_rules(h: &History, visit: Visit, t: u64, calls: &mut usize) -> Vec<Rule> {
+    todo!()
+}
+// 05 — Replay the same messages through both drivers
+fn replay(driver: Driver) -> Result<Vec<Report>, InputError> {
+    todo!()
+}
+fn main() -> Result<(), InputError> {
+    todo!()
 }
 ```
-
-Each driver visits Inspecting on four ticks, so expect ten base checks plus eight additional checks. Also compare per-tick counts against the active phase. The total alone cannot detect a check executed on the wrong tick.
-
-**Finish line**
-
-- Compare the bounded monitor against a test-only replay that retains the entire trace. Compare reports tick by tick, including reasons and Warming.
-- Repeat the ten-row input 100 times with increasing ticks. Check the ring never exceeds six and the first tick of each new visit resets local history.
-- Inject a rejected frame. Check history, visit and rule counters are unchanged.
-- Explain what you save by skipping inactive evaluations and what you still pay to store a complete frame.
 
 ## Check your work
 
-```sh
-cargo test -p x_stl_phases --bin streaming
-cargo run -p x_stl_phases --bin streaming
-```
-
-Both drivers run 18 checks. The replay prints ten reports per driver.
-
-## Compare your work
-
-<details><summary>Hint 1 · Nudge</summary>
-
-The reference replay should answer each window from the full prefix. Sharing the ring's indexing logic would hide the same bug in both versions.
-
-</details>
-<details><summary>Hint 2 · APIs</summary>
-
-Look up `enumerate`, `cycle`, `take` and `assert_eq!`. Use the replay index as the new timestamp.
-
-</details>
-<details><summary>Hint 3 · Shape</summary>
-
-A test fixture can own a vector of Frames and two independent monitors. A read log entry can carry tick, consumer ID and signal ID. Keep that unbounded log out of the streaming monitor.
-
-</details>
-
-<details><summary>Solution · Trace the work and compare replays</summary>
-
-Replace `History`, `Pipeline`, their implementation blocks and `main`. Keep `Error`, the other types, width functions, `verdict`, `trace` and existing tests including `only_active_rules_execute`. Add the two tests below. The per-tick read logs support the printed replay. Repeated names show separate reads. The test-only counter increments before a rule starts, even if the rule needs more samples. The full-prefix test keeps 1,000 frames and reads backward, independently checking the bounded deque’s range calculation. Both paths share the rule logic, so the hand-calculated verdict tests still matter.
+Add these checks at file scope.
 
 ```rust
-struct History {
-    #[cfg(test)]
-    full_prefix: bool,
-    limit: usize,
-    frames: VecDeque<Frame>,
-}
-
-impl History {
-    fn new(limit: usize) -> Result<Self, Error> {
-        if limit == 0 {
-            return Err(Error::BadWidth);
-        }
-        Ok(Self {
-            #[cfg(test)]
-            full_prefix: false,
-            limit,
-            frames: VecDeque::with_capacity(limit),
-        })
-    }
-    fn push(&mut self, frame: Frame) -> Result<(), Error> {
-        let expected = match self.frames.back() {
-            None => 0,
-            Some(prev) => prev.tick.checked_add(1).ok_or(Error::Overflow)?,
-        };
-        if frame.tick != expected {
-            return Err(Error::BadTick);
-        }
-        if self.frames.len() == self.limit {
-            self.frames.pop_front();
-        }
-        self.frames.push_back(frame);
-        Ok(())
-    }
-    fn last(&self, n: usize) -> Result<Option<Vec<&Frame>>, Error> {
-        if n == 0 || n > self.limit {
-            return Err(Error::BadWidth);
-        }
-        #[cfg(test)]
-        if self.full_prefix {
-            let mut tail: Vec<_> = self.frames.iter().rev().take(n).collect();
-            if tail.len() < n {
-                return Ok(None);
-            }
-            tail.reverse();
-            return Ok(Some(tail));
-        }
-        let Some(start) = self.frames.len().checked_sub(n) else {
-            return Ok(None);
-        };
-        Ok(Some(self.frames.range(start..).collect()))
-    }
-}
-struct Pipeline {
-    history: History,
-    driver: Driver,
-    visit: Visit,
-    guard_reads: std::cell::RefCell<Vec<&'static str>>,
-    rule_reads: std::cell::RefCell<Vec<&'static str>>,
-    #[cfg(test)]
-    rule_calls: std::cell::Cell<usize>,
-}
-impl Pipeline {
-    fn new(driver: Driver) -> Result<Self, Error> {
-        Ok(Self {
-            guard_reads: Default::default(),
-            rule_reads: Default::default(),
-            #[cfg(test)]
-            rule_calls: std::cell::Cell::new(0),
-            history: History::new(required_frames()?)?,
-            driver,
-            visit: Visit {
-                phase: Phase::Idle,
-                entered: 0,
-            },
-        })
-    }
-
-    fn guard<T>(&self, name: &'static str, value: T) -> T {
-        self.guard_reads.borrow_mut().push(name);
-        value
-    }
-    fn read<T>(&self, name: &'static str, value: T) -> T {
-        self.rule_reads.borrow_mut().push(name);
-        value
-    }
-    fn rule(&self, name: &'static str, check: impl FnOnce() -> Verdict) -> (&'static str, Verdict) {
-        #[cfg(test)]
-        self.rule_calls.set(self.rule_calls.get() + 1);
-        (name, check())
-    }
-
-    fn decide(&self) -> Decision {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.driver {
-            Driver::Selector => {
-                let mode = self.guard("mode", f.mode);
-                if mode == self.visit.phase {
-                    Decision::Stay
-                } else {
-                    Decision::Change(mode, "mode")
-                }
-            }
-            Driver::Guards => match self.visit.phase {
-                Phase::Idle if self.guard("start", f.start) => {
-                    Decision::Change(Phase::Transit, "start")
-                }
-                Phase::Inspecting if self.guard("done", f.done) => {
-                    Decision::Change(Phase::Idle, "done")
-                }
-                Phase::Transit => {
-                    let Some(near) = self.history.last(NEAR).expect("NEAR fits") else {
-                        return Decision::Warming;
-                    };
-                    if near[0].tick < self.visit.entered {
-                        return Decision::Warming;
-                    }
-                    if near.iter().all(|x| self.guard("distance", x.distance) <= 2) {
-                        Decision::Change(Phase::Inspecting, "distance")
-                    } else {
-                        Decision::Stay
-                    }
-                }
-                Phase::Idle | Phase::Inspecting => Decision::Stay,
-            },
-        }
-    }
-
-    fn evaluate(&self) -> Vec<(&'static str, Verdict)> {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.visit.phase {
-            Phase::Idle => vec![self.rule("Parked", || verdict(self.read("speed", f.speed) == 0))],
-            Phase::Transit => vec![self.rule("Progress", || {
-                verdict(self.read("distance", f.distance) < 10)
-            })],
-            Phase::Inspecting => vec![
-                self.rule("Camera", || {
-                    verdict(self.read("camera_ready", f.camera_ready))
-                }),
-                self.rule("Settled", || self.settled()),
-                self.rule("Recent pause", || self.recent_pause()),
-            ],
-        }
-    }
-
-    fn settled(&self) -> Verdict {
-        let Some(frames) = self.history.last(SLOW).expect("SLOW fits") else {
-            return Verdict::Warming;
-        };
-        if frames[0].tick < self.visit.entered {
-            return Verdict::Warming;
-        }
-        verdict(frames.iter().all(|f| self.read("speed", f.speed) <= 10))
-    }
-
-    fn recent_pause(&self) -> Verdict {
-        let n = nested_width(ENDINGS, SLOW).expect("width validated at construction");
-        let Some(frames) = self.history.last(n).expect("nested window fits") else {
-            return Verdict::Warming;
-        };
-        verdict(
-            frames
-                .windows(SLOW)
-                .any(|w| w.iter().all(|f| self.read("speed", f.speed) <= 10)),
-        )
-    }
-
-    fn step(&mut self, frame: Frame) -> Result<Report, Error> {
-        let tick = frame.tick;
-        let before = self.visit.phase;
-        self.history.push(frame)?;
-        self.guard_reads.get_mut().clear();
-        self.rule_reads.get_mut().clear();
-        let decision = self.decide();
-        if let Decision::Change(phase, _) = decision {
-            self.visit = Visit {
-                phase,
-                entered: tick,
+#[test]
+fn run_only_the_active_rules() -> Result<(), InputError> {
+    for driver in [selector as Driver, guards as Driver] {
+        let mut p = Pipeline::new(driver);
+        for m in trip() {
+            let before = p.calls;
+            let expected = match p.handle(m)? {
+                None => 0,
+                Some(r) if r.visit.phase == Inspecting => 3,
+                Some(_) => 1,
             };
+            assert_eq!(p.calls - before, expected);
         }
-        Ok(Report {
-            tick,
-            before,
-            visit: self.visit,
-            decision,
-            rules: self.evaluate(),
-        })
-    }
-}
-fn main() -> Result<(), Error> {
-    let mut selector = Pipeline::new(Driver::Selector)?;
-    let mut guards = Pipeline::new(Driver::Guards)?;
-    for f in trace() {
-        for (p, frame) in [(&mut selector, f.clone()), (&mut guards, f)] {
-            let r = p.step(frame)?;
-            println!(
-                "{:?} {r:?} guard reads={:?} rule reads={:?}",
-                p.driver,
-                p.guard_reads.borrow(),
-                p.rule_reads.borrow()
-            );
-        }
+        assert_eq!(p.calls, 18);
+        let visit = p.visit;
+        let speed = p.h.speed.0.clone();
+        assert_eq!(p.handle(Observe(9, Speed(0))), Err(InputError::Late));
+        assert_eq!(p.handle(Evaluate(9)), Err(InputError::Late));
+        assert_eq!(p.calls, 18);
+        assert_eq!(p.visit, visit);
+        assert_eq!(p.h.speed.0, speed);
     }
     Ok(())
 }
 #[test]
-fn rejected_ticks_leave_state_intact() -> Result<(), Error> {
-    let mut p = Pipeline::new(Driver::Guards)?;
-    let mut frames = trace().into_iter();
-    p.step(frames.next().unwrap())?;
-    let visit = p.visit;
-    let calls = p.rule_calls.get();
-    let history = p.history.frames.clone();
-    let second = frames.next().unwrap();
-    assert_eq!(p.step(frames.next().unwrap()), Err(Error::BadTick));
-    assert_eq!((p.visit, p.rule_calls.get()), (visit, calls));
-    assert_eq!(p.history.frames, history);
-    assert_eq!(p.step(second)?.visit.phase, Phase::Transit);
-    Ok(())
-}
-
-#[test]
-fn bounded_and_full_replay_agree() -> Result<(), Error> {
-    for driver in [Driver::Selector, Driver::Guards] {
-        let mut bounded = Pipeline::new(driver)?;
-        let mut full = Pipeline::new(driver)?;
-        full.history.limit = 1000;
-        full.history.full_prefix = true;
-        for (tick, mut f) in trace().into_iter().cycle().take(1000).enumerate() {
-            f.tick = tick;
-            let calls = bounded.rule_calls.get();
-            let actual = bounded.step(f.clone())?;
-            assert_eq!(actual, full.step(f)?);
-            assert_eq!(full.history.frames.len(), tick + 1);
-            assert!(bounded.history.frames.len() <= 6);
-            let inspecting = actual.visit.phase == Phase::Inspecting;
-            assert_eq!(
-                bounded.rule_calls.get() - calls,
-                if inspecting { 3 } else { 1 }
-            );
-            if inspecting && actual.visit.entered == tick {
-                assert_eq!(actual.rules[1], ("Settled", Verdict::Warming));
-            }
-            if driver == Driver::Guards && tick == 4 {
-                assert_eq!(*bounded.guard_reads.borrow(), ["distance", "distance"]);
-                assert_eq!(*bounded.rule_reads.borrow(), ["camera_ready"]);
+fn bounded_histories_agree_with_full_prefixes() -> Result<(), InputError> {
+    for driver in [selector as Driver, guards as Driver] {
+        let mut p = Pipeline::new(driver);
+        let mut all = History::new();
+        let mut visit = p.visit;
+        for offset in (0..1000).step_by(10) {
+            for message in trip() {
+                match message {
+                    Observe(at, e) => {
+                        let t = at + offset;
+                        p.handle(Observe(t, e))?;
+                        match e {
+                            Mode(v) => all.mode.push(t, v, usize::MAX)?,
+                            Start(v) => all.start.push(t, v, usize::MAX)?,
+                            Distance(v) => all.distance.push(t, v, usize::MAX)?,
+                            Done(v) => all.done.push(t, v, usize::MAX)?,
+                            Speed(v) => all.speed.push(t, v, usize::MAX)?,
+                            Camera(v) => all.camera.push(t, v, usize::MAX)?,
+                        }
+                    }
+                    Evaluate(at) => {
+                        let t = at + offset;
+                        let before = visit.phase;
+                        let decision = driver(&all, visit, t);
+                        if let Change(phase, _) = decision {
+                            visit = Visit { phase, entered: t };
+                        }
+                        let rules = active_rules(&all, visit, t, &mut 0);
+                        assert_eq!(
+                            p.handle(Evaluate(t))?,
+                            Some(Report {
+                                at: t,
+                                before,
+                                visit,
+                                decision,
+                                rules
+                            })
+                        );
+                    }
+                }
+                let h = &p.h;
+                assert!(
+                    [
+                        h.mode.0.len(),
+                        h.start.0.len(),
+                        h.distance.0.len(),
+                        h.done.0.len(),
+                        h.camera.0.len(),
+                        h.speed.0.len()
+                    ]
+                    .into_iter()
+                    .all(|n| n <= LIMIT)
+                );
             }
         }
     }
@@ -333,8 +128,62 @@ fn bounded_and_full_replay_agree() -> Result<(), Error> {
 }
 ```
 
+From the workspace root, run `cargo test -p x_stl_phases --bin streaming`. Expect 10 passing tests. Run `cargo run -p x_stl_phases --bin streaming` and compare the [full replay](complete.md).
+
+<details><summary>Hint · Where to look</summary>
+
+Pass the calculation itself as a closure. If you pass its result, the rule has already run.
+
 </details>
 
----
+<details><summary>Solution · Replay both drivers</summary>
+
+Keep the field and call-site edits from step 1. The counter records every invocation, including checks waiting for data.
+
+```rust
+fn counted(calls: &mut usize, run: impl FnOnce() -> Rule) -> Rule {
+    *calls += 1;
+    run()
+}
+fn active_rules(h: &History, visit: Visit, t: u64, calls: &mut usize) -> Vec<Rule> {
+    let mut rules = vec![counted(calls, || base_rule(h, visit.phase, t))];
+    if visit.phase == Inspecting {
+        rules.push(counted(calls, || {
+            ("Settled", slow_window(h, t, visit.entered, 0))
+        }));
+        rules.push(counted(calls, || {
+            ("Recent pause", slow_window(h, t, 0, ENDING_SPAN))
+        }));
+    }
+    rules
+}
+// 05 — Replay the same messages through both drivers
+fn replay(driver: Driver) -> Result<Vec<Report>, InputError> {
+    let mut p = Pipeline::new(driver);
+    let mut reports = Vec::new();
+    for m in trip() {
+        if let Some(report) = p.handle(m)? {
+            reports.push(report);
+        }
+    }
+    Ok(reports)
+}
+fn main() -> Result<(), InputError> {
+    for (name, driver) in [
+        ("Selector", selector as Driver),
+        ("Guards", guards as Driver),
+    ] {
+        for r in replay(driver)? {
+            println!(
+                "{name} {}s {:?} {:?} {:?}",
+                r.at, r.visit.phase, r.decision, r.rules
+            );
+        }
+    }
+    Ok(())
+}
+```
+
+</details>
 
 ← [04 · Size history for nested windows](04-windows.md) · [Chapters](README.md) · [Complete program](complete.md) →

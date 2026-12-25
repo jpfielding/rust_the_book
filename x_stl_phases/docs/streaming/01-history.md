@@ -1,142 +1,249 @@
-# Streaming 01 — Keep the last three frames
+# Streaming 01 — Bound each signal independently
 
-← [00 · Build a ten-frame trace](00-frames.md) · [Chapters](README.md) · [02 · Switch rules with one signal](02-selector.md) →
+← [00 · Separate observations from decisions](00-events.md) · [Chapters](README.md) · [02 · Select a phase with one signal](02-selector.md) →
 
-**What you'll have at the end** — A bounded queue that rejects bad ticks without losing a frame.
+**Goal** — Keep fresh evidence without peeking ahead or accepting late readings.
 
-**Before you start** — Continue from [00 · Build a ten-frame trace](00-frames.md).
+Work in `x_stl_phases/src/bin/streaming.rs`. Keep the earlier tests and apply the edits below.
 
-**Where your code goes** — `x_stl_phases/src/bin/streaming.rs`. Keep the trace. Add `History` and `Error` at file scope. Run commands from the workspace root.
+## 1. Generalize the Foundations signal
 
-## 1. Define what a valid window means
+Keep chapter 00. Add `Sample<T>` and `Signal<T>` so a queue can carry a phase, flag or number. The tuple struct’s `.0` is its deque. Implement `push` by checking the newest sample in **that queue**, rejecting duplicate or earlier timestamps, then checking capacity before appending. Implement `at` by searching backwards for the newest sample at or before the requested time. Return Missing if absent and Stale if its age exceeds `max_age`. Equality is fresh. Preserve the original timestamp.
 
-Accept one owned frame at a time. Keep the most recent three for now. Reject a first tick other than zero, duplicates, reversals and gaps before changing anything. A missing second would invalidate our window arithmetic.
+## 2. Retain the left boundary
 
-Give the caller a way to ask for the last N frames in chronological order. Require a full window. Distinguish a valid request still warming up from an impossible request larger than the logical limit. Reject zero widths.
+In `prune`, discard the oldest observation while the second observation is at or before the cutoff. A reading at 0 may be the last known value at 1. Keep its original time so a later lookup can still detect expiry. Only query times covered by the retained history.
 
-## 2. Write the storage layer
+## 3. Route one event and close one deadline
+
+Initialize six empty signals and `closed: None`. In `accept`, reject any observation at or before the last deadline with `Late`, then route the value into just its own queue. In `close`, reject duplicate or backward deadlines first. Prune each queue at `t.saturating_sub(LOOKBACK)`, then record the deadline. A future speed must never evict another producer’s evidence.
+
+Use five seconds of lookback for now. With distinct integer timestamps a queue needs at most six samples for the inclusive window, counting its left anchor. Reserve a seventh slot for one arrival before the next close. If a producer gets further ahead and fills the ring, report `Full` without dropping evidence. This is a hard limit, not a promise that every arrival schedule fits. Chapter 04 derives the five.
+
+## Write the code
+
+Add the following items at file scope, replacing the items identified above. Fill each `todo!()` yourself.
 
 ```rust
+// 01 — One bounded queue per channel
+use std::collections::VecDeque;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sample<T> {
+    at: u64,
+    value: T,
+}
 #[derive(Debug, PartialEq, Eq)]
-enum Error { BadWidth, BadTick, Overflow }
+enum Reading<T> {
+    Missing,
+    Stale(Sample<T>),
+    Fresh(Sample<T>),
+}
+use Reading::*;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+}
 
+#[derive(Debug, PartialEq, Eq)]
+struct Signal<T>(VecDeque<Sample<T>>);
+impl<T: Copy> Signal<T> {
+    fn new() -> Self {
+        todo!()
+    }
+    fn push(&mut self, at: u64, value: T, limit: usize) -> Result<(), InputError> {
+        todo!()
+    }
+    fn prune(&mut self, cutoff: u64) {
+        todo!()
+    }
+    fn at(&self, t: u64, max_age: u64) -> Reading<T> {
+        todo!()
+    }
+}
+
+const RANGE_AGE: u64 = 2;
+const LOOKBACK: u64 = 5;
+const LIMIT: usize = LOOKBACK as usize + 2;
 struct History {
-    limit: usize,
-    frames: VecDeque<Frame>,
+    closed: Option<u64>,
+    mode: Signal<Phase>,
+    start: Signal<bool>,
+    distance: Signal<u32>,
+    done: Signal<bool>,
+    speed: Signal<u32>,
+    camera: Signal<bool>,
 }
-
 impl History {
-    fn new(limit: usize) -> Result<Self, Error> { todo!() }
-    fn push(&mut self, frame: Frame) -> Result<(), Error> { todo!() }
-    fn last(&self, n: usize) -> Result<Option<Vec<&Frame>>, Error> { todo!() }
-}
-
-#[test]
-fn ring_wraps_without_losing_order() -> Result<(), Error> {
-    let mut h = History::new(3)?;
-    let frames = trace();
-    h.push(frames[0].clone())?;
-    assert_eq!(h.last(3)?, None);
-    assert_eq!(h.last(4), Err(Error::BadWidth));
-    for f in &frames[1..5] { h.push(f.clone())?; }
-    assert_eq!(h.push(frames[6].clone()), Err(Error::BadTick));
-    let ticks: Vec<_> = h.last(3)?.unwrap().iter().map(|f| f.tick).collect();
-    assert_eq!(ticks, [2, 3, 4]);
-    Ok(())
+    fn new() -> Self {
+        todo!()
+    }
+    fn accept(&mut self, at: u64, event: Event) -> Result<(), InputError> {
+        todo!()
+    }
+    fn close(&mut self, t: u64) -> Result<(), InputError> {
+        todo!()
+    }
 }
 ```
-
-1. Implement `new`. Reject zero and reserve the requested space.
-2. Implement `push`. Read the back tick and use `checked_add` to find the expected tick. Validate before eviction. Pop the oldest only when full, then move the frame into the deque.
-3. Implement `last`. Validate the width first. Return `Ok(None)` during warm-up. Otherwise skip the older prefix and collect references in time order. This first version allocates a small vector per read. The frames stay in place.
-4. Run the test, then add the boundary cases below. Keep the clones in the test fixture. The pipeline will consume each frame by value.
-
-**Test** — After ticks 0 through 4, reading three gives 2, 3, 4. Reading two gives 3, 4. Reject tick 6, then accept 5. Verify the retained ticks are 3, 4, 5. Repeat with capacity one.
-
-**Think** — Who owns a frame while a rule reads it? Can you append another while that borrow is live?
 
 ## Check your work
 
-```sh
-cargo test -p x_stl_phases --bin streaming ring_wraps_without_losing_order
-```
-
-Rejecting tick 6 leaves ticks 2, 3 and 4 in the ring.
-
-## Compare your work
-
-<details><summary>Hint 1 · Nudge</summary>
-
-Imagine a queue with one entrance and one exit. Decide which end represents now.
-
-</details>
-<details><summary>Hint 2 · APIs</summary>
-
-Look up `VecDeque`, `pop_front`, `push_back` and `iter`. Allocation capacity can exceed the requested limit. A deque can also grow. Enforce your own limit before pushing.
-
-</details>
-<details><summary>Hint 3 · Shape</summary>
-
-Give History a logical limit and a deque of Frames. Let a window borrow Frames. Iterating across a wrapped deque avoids copying it into a contiguous vector.
-
-</details>
-
-<details><summary>Solution · Validate before eviction</summary>
-
-Replace `impl History` and add the boundary test below. Keep the original wrap test. The tick check happens before `pop_front`, so even a full ring survives an invalid input unchanged.
+Add these checks at file scope.
 
 ```rust
-impl History {
-    fn new(limit: usize) -> Result<Self, Error> {
-        if limit == 0 {
-            return Err(Error::BadWidth);
-        }
-        Ok(Self {
-            limit,
-            frames: VecDeque::with_capacity(limit),
-        })
-    }
-    fn push(&mut self, frame: Frame) -> Result<(), Error> {
-        let expected = match self.frames.back() {
-            None => 0,
-            Some(prev) => prev.tick.checked_add(1).ok_or(Error::Overflow)?,
-        };
-        if frame.tick != expected {
-            return Err(Error::BadTick);
-        }
-        if self.frames.len() == self.limit {
-            self.frames.pop_front();
-        }
-        self.frames.push_back(frame);
-        Ok(())
-    }
-    fn last(&self, n: usize) -> Result<Option<Vec<&Frame>>, Error> {
-        if n == 0 || n > self.limit {
-            return Err(Error::BadWidth);
-        }
-        let Some(start) = self.frames.len().checked_sub(n) else {
-            return Ok(None);
-        };
-        Ok(Some(self.frames.range(start..).collect()))
-    }
-}
 #[test]
-fn limit_one_and_invalid_widths() -> Result<(), Error> {
-    assert!(matches!(History::new(0), Err(Error::BadWidth)));
-    let mut h = History::new(1)?;
-    assert_eq!(h.last(0), Err(Error::BadWidth));
-    for f in trace() {
-        let t = f.tick;
-        h.push(f)?;
-        assert_eq!(h.frames.len(), 1);
-        assert_eq!(h.last(1)?.unwrap()[0].tick, t);
+fn observations_are_ordered_per_channel() -> Result<(), InputError> {
+    let mut h = History::new();
+    h.accept(4, Speed(5))?;
+    h.accept(3, Distance(2))?;
+    assert_eq!(h.accept(3, Speed(0)), Err(InputError::OutOfOrder));
+    assert_eq!(h.accept(4, Speed(0)), Err(InputError::OutOfOrder));
+    h.close(3)?;
+    assert_eq!(h.speed.at(3, 1), Missing);
+    assert_eq!(h.accept(3, Camera(true)), Err(InputError::Late));
+    assert_eq!(h.close(3), Err(InputError::Late));
+    h.close(6)?;
+    assert!(matches!(h.speed.at(6, 1), Stale(Sample { at: 4, .. })));
+    Ok(())
+}
+
+#[test]
+fn preserve_an_anchor_and_reject_overflow() -> Result<(), InputError> {
+    let mut h = History::new();
+    for t in 0..LIMIT as u64 {
+        h.accept(t, Speed(0))?;
     }
+    assert_eq!(h.accept(LIMIT as u64, Speed(1)), Err(InputError::Full));
+    assert_eq!(h.speed.0.len(), LIMIT);
+    h.accept(0, Distance(8))?;
+    h.close(6)?;
+    assert_eq!(h.speed.0[0].at, 1);
+    assert_eq!(h.distance.0[0].at, 0);
+    h.accept(7, Speed(1))?;
     Ok(())
 }
 ```
 
+From the workspace root, run `cargo test -p x_stl_phases --bin streaming`. Expect 3 passing tests.
+
+<details><summary>Hint · Where to look</summary>
+
+The second-oldest timestamp tells you whether removing the front would lose the anchor.
+
 </details>
 
----
+<details><summary>Solution · Bound each signal independently</summary>
 
-← [00 · Build a ten-frame trace](00-frames.md) · [Chapters](README.md) · [02 · Switch rules with one signal](02-selector.md) →
+Each producer has its own ordering check. The deadline is the only shared time boundary.
+
+```rust
+// 01 — One bounded queue per channel
+use std::collections::VecDeque;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sample<T> {
+    at: u64,
+    value: T,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum Reading<T> {
+    Missing,
+    Stale(Sample<T>),
+    Fresh(Sample<T>),
+}
+use Reading::*;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Signal<T>(VecDeque<Sample<T>>);
+impl<T: Copy> Signal<T> {
+    fn new() -> Self {
+        Self(VecDeque::new())
+    }
+    fn push(&mut self, at: u64, value: T, limit: usize) -> Result<(), InputError> {
+        if self.0.back().is_some_and(|s| s.at >= at) {
+            return Err(InputError::OutOfOrder);
+        }
+        if self.0.len() >= limit {
+            return Err(InputError::Full);
+        }
+        self.0.push_back(Sample { at, value });
+        Ok(())
+    }
+    fn prune(&mut self, cutoff: u64) {
+        while self.0.get(1).is_some_and(|next| next.at <= cutoff) {
+            self.0.pop_front();
+        }
+    }
+    fn at(&self, t: u64, max_age: u64) -> Reading<T> {
+        match self.0.iter().rev().find(|s| s.at <= t).copied() {
+            None => Missing,
+            Some(s) if t - s.at > max_age => Stale(s),
+            Some(s) => Fresh(s),
+        }
+    }
+}
+
+const RANGE_AGE: u64 = 2;
+const LOOKBACK: u64 = 5;
+const LIMIT: usize = LOOKBACK as usize + 2;
+struct History {
+    closed: Option<u64>,
+    mode: Signal<Phase>,
+    start: Signal<bool>,
+    distance: Signal<u32>,
+    done: Signal<bool>,
+    speed: Signal<u32>,
+    camera: Signal<bool>,
+}
+impl History {
+    fn new() -> Self {
+        Self {
+            closed: None,
+            mode: Signal::new(),
+            start: Signal::new(),
+            distance: Signal::new(),
+            done: Signal::new(),
+            speed: Signal::new(),
+            camera: Signal::new(),
+        }
+    }
+    fn accept(&mut self, at: u64, event: Event) -> Result<(), InputError> {
+        if self.closed.is_some_and(|t| at <= t) {
+            return Err(InputError::Late);
+        }
+        match event {
+            Mode(v) => self.mode.push(at, v, LIMIT),
+            Start(v) => self.start.push(at, v, LIMIT),
+            Distance(v) => self.distance.push(at, v, LIMIT),
+            Done(v) => self.done.push(at, v, LIMIT),
+            Speed(v) => self.speed.push(at, v, LIMIT),
+            Camera(v) => self.camera.push(at, v, LIMIT),
+        }
+    }
+    fn close(&mut self, t: u64) -> Result<(), InputError> {
+        if self.closed.is_some_and(|last| t <= last) {
+            return Err(InputError::Late);
+        }
+        let cutoff = t.saturating_sub(LOOKBACK);
+        self.mode.prune(cutoff);
+        self.start.prune(cutoff);
+        self.distance.prune(cutoff);
+        self.done.prune(cutoff);
+        self.speed.prune(cutoff);
+        self.camera.prune(cutoff);
+        self.closed = Some(t);
+        Ok(())
+    }
+}
+```
+
+</details>
+
+← [00 · Separate observations from decisions](00-events.md) · [Chapters](README.md) · [02 · Select a phase with one signal](02-selector.md) →

@@ -1,49 +1,60 @@
-# Foundations 05 — Look up a value between readings
+# Foundations 05 — Read a signal as of a decision time
 
-← [04 · Retain a bounded history](04-history.md) · [Chapters](README.md) · [06 · Measure a rule over time](06-rules.md) →
+← [04 · Bound each signal’s history](04-history.md) · [Chapters](README.md) · [06 · Combine evidence across signals](06-rules.md) →
 
-**What you'll have at the end** — A lookup that distinguishes a held value, a missing channel and a query outside retained time.
+**What you'll have at the end** — Distinguish missing, fresh and stale evidence without looking ahead.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Keep all previous code. Add this chapter’s items at file scope.
+**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Add a second `impl Signal` block.
 
-A query at second 1 falls between observations at 0 and 2. **Zero-order hold** gives the most recent reading at or before the requested time. The speed at 1 is 80. Looking ahead to the reading at 2 would let future data influence an earlier decision.
+## 1. Pick a time before picking a value
 
-Here we assume a reading stays valid until replaced. Real sensors may need a separate expiry rule. Omission in this trace always means no update.
+Suppose the coordinator is evaluating second 5. The speed ring contains a reading at 4 and another at 8. A plain “latest value” lookup would use the future. Search backward for the newest sample with `at <= t`. If none qualifies, return `Missing`.
 
-## 1. Reject unanswerable times
+## 2. Give each producer a freshness budget
 
-Find the newest timestamp. Return `None` for an empty buffer, a future request or a time older than the configured window. The predecessor supports interpolation by holding its value inside the window. Its presence does not extend the public query range.
+Use **zero-order hold** between updates, with an expiry. For this exercise distance can be two seconds old and speed one second old. Age equal to the limit is valid. Preserve the actual sample inside `Fresh` or `Stale` so the caller can explain the decision.
 
-Type this outline once. Replace each `todo!()` as you work through the steps.
+| Speed readings | Query | Answer |
+|---|---|---|
+| 4 → 5, 8 → 60 | 3 | Missing |
+| same | 5 | Fresh, observed at 4 |
+| same | 6 | Stale, observed at 4 |
+
+## 3. Respect retention
+
+`Signal::at` answers from retained evidence. After a close, only ask it about times inside that decision’s lookback. A sample just before the left edge may supply the held value. The ring cannot reconstruct arbitrary earlier history.
+
+## Write the code
+
+Add this outline at file scope and fill in each placeholder in the order described above.
 
 ```rust
-impl History {
-    fn at(&self, channel: Channel, t: u64) -> Option<u32> { todo!() }
+// 05 — As-of lookup
+#[derive(Debug, PartialEq, Eq)]
+enum Reading {
+    Missing,
+    Stale(Sample),
+    Fresh(Sample),
+}
+impl Signal {
+    fn at(&self, t: u64) -> Reading { todo!() }
 }
 ```
 
-## 2. Search backward
-
-Walk from newest to oldest. Ignore frames later than the query. Skip frames without the channel and return the first value found. If no observation qualifies, return `None`.
-
-## 3. Probe the gap
-
-Use a separate two-frame test with only speed at 0 and only distance at 3. At second 1 you can answer speed but you cannot yet answer distance.
-
 ## Check your work
 
-Add this test at file scope. Run the whole binary’s test suite from the workspace root.
+Add the following at file scope. Run the commands from the workspace root.
 
 ```rust
 #[test]
-fn hold_only_inside_coverage() -> Result<(), OutOfOrder> {
-    let mut h = History::new(2);
-    h.push(Frame::new(0, None, Some(80)))?;
-    h.push(Frame::new(3, Some(2), None))?;
-    assert_eq!(h.at(Speed, 1), Some(80));
-    assert_eq!(h.at(Distance, 1), None);
-    assert_eq!(h.at(Speed, 0), None);
-    assert_eq!(h.at(Speed, 4), None);
+fn no_future_or_expired_values() -> Result<(), OutOfOrder> {
+    let mut speed = Signal::new(Speed);
+    let s = Sample { at: 4, value: 5 };
+    speed.push(s)?;
+    speed.push(Sample { at: 8, value: 60 })?;
+    assert_eq!(speed.at(3), Reading::Missing);
+    assert_eq!(speed.at(5), Reading::Fresh(s));
+    assert_eq!(speed.at(6), Reading::Stale(s));
     Ok(())
 }
 ```
@@ -52,31 +63,37 @@ fn hold_only_inside_coverage() -> Result<(), OutOfOrder> {
 cargo test -p x_stl_phases --bin foundations
 ```
 
-At second 1, speed is 80 and distance is missing. Both second 0 and second 4 are outside the query range for this test.
+The same observation is fresh at 5 and stale at 6. The future reading cannot change either answer.
 
-<details><summary>Hint · Which iterator stops at the first available value?</summary>
+<details><summary>Hint · What to watch for</summary>
 
-Use `iter().rev()` with `filter` and `find_map`. A final `copied()` turns a borrowed integer into an owned one.
+Filter out the future before subtracting timestamps. `find` returns a reference and `copied` gives an owned sample.
 
 </details>
 
-<details><summary>Solution · Look up a value between readings</summary>
+<details><summary>Solution · Read a signal as of a decision time</summary>
 
-Keep the test above. Replace only this chapter’s implementation with the following code.
+Keep the tests above. Replace this chapter’s outline with the following implementation.
 
 ```rust
-// 05 — Zero-order hold
-impl History {
-    fn at(&self, channel: Channel, t: u64) -> Option<u32> {
-        let now = self.frames.back()?.at;
-        if t > now || t < now.saturating_sub(self.horizon) {
-            return None;
+// 05 — As-of lookup
+#[derive(Debug, PartialEq, Eq)]
+enum Reading {
+    Missing,
+    Stale(Sample),
+    Fresh(Sample),
+}
+impl Signal {
+    fn at(&self, t: u64) -> Reading {
+        let max_age = match self.channel {
+            Distance => 2,
+            Speed => 1,
+        };
+        match self.samples.iter().rev().find(|s| s.at <= t).copied() {
+            None => Reading::Missing,
+            Some(s) if t - s.at > max_age => Reading::Stale(s),
+            Some(s) => Reading::Fresh(s),
         }
-        self.frames
-            .iter()
-            .rev()
-            .filter(|f| f.at <= t)
-            .find_map(|f| f.values.get(&channel).copied())
     }
 }
 ```
@@ -85,4 +102,4 @@ impl History {
 
 ---
 
-← [04 · Retain a bounded history](04-history.md) · [Chapters](README.md) · [06 · Measure a rule over time](06-rules.md) →
+← [04 · Bound each signal’s history](04-history.md) · [Chapters](README.md) · [06 · Combine evidence across signals](06-rules.md) →

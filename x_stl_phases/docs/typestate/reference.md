@@ -2,16 +2,24 @@
 
 [Chapters](README.md) · [Start here](00-setup.md)
 
-Use seconds for time, feet for altitude, feet per minute for vertical rate and knots for speed. Both aircraft examples use this contract.
+Use seconds for time, feet for altitude, feet per minute for vertical rate and knots for speed. Both aircraft tutorial tracks use this contract. The sample ages and limits are illustrative exercise settings.
 
 ## Observable & Stamped `f64` Channels
 | Channel | Meaning | Units | Source |
 |---|---|---|---|
-| `alt_baro` | Barometric altitude (`0.0` on surface) | ft | Input telemetry |
-| `baro_rate` | Vertical rate (`+` climb, `-` descent) | fpm | Input telemetry |
-| `gs` | Ground speed | kt | Input telemetry |
+| `alt_baro` | Barometric altitude (`0.0` on surface) | ft | Altimeter · age ≤ 8 s |
+| `baro_rate` | Vertical rate (`+` climb, `-` descent) | fpm | Variometer · age ≤ 8 s |
+| `gs` | Ground speed | kt | GPS · age ≤ 10 s |
 | `flight_phase_id` | Current FSA phase ID (`-1.0` Unknown, `0.0..=5.0`) | enum id | Stamped by FSA after phase update |
 | `flight_phase_prev_id` | Previous confirmed phase ID (`-1.0` if none) | enum id | Stamped by FSA after phase update |
+
+## Decision contract
+
+- Normalize event time to whole seconds on one aircraft timeline. Each source must advance its own clock strictly. Different sources may arrive in any order and share a timestamp.
+- An evaluation closes time through its timestamp. Later messages for a closed second are rejected. Future observations remain buffered. No watermark or waiting for a slow producer is implied.
+- Keep ten seconds of history per channel and a predecessor at the boundary. With integer time that requires up to eleven retained observations. A twelfth slot permits an additional queued reading. Excess input returns `Full`. The replay propagates errors.
+- Raw signals expire independently. Phase IDs are derived state. They hold until the next decision. No usable candidate means `waiting` with the last confirmed phase retained. A known different candidate still awaiting proof sets `pending` instead. Both pause session rules. Standing rules keep evaluating.
+- All formulas use strict missing-value propagation. For example, the low-altitude airborne disjunction reads both altitude and ground speed. High-altitude cruise needs only altitude and vertical rate.
 
 ## 6-Phase Aircraft Ribbon (`FlightPhase`)
 | Variant | ID | Short | Guard Summary |
@@ -26,7 +34,7 @@ Use seconds for time, feet for altitude, feet per minute for vertical rate and k
 
 `FlightPhase::RIBBON = [Surface, DepartureClimb, EnrouteClimb, Cruise, EnrouteDescent, TerminalApproach]`.
 
-**Boundary tie-break rule (`classify_phase`):** For every interior point in `(alt_baro, baro_rate, gs)` space, exactly one guard has strictly positive robustness `rho > 0.0`. On exact threshold boundaries where one or more guards tie at `rho == 0.0`, prefer any phase with `rho > 0.0`, and otherwise pick the first guard with `rho >= 0.0` in order: `[Cruise, EnrouteClimb, EnrouteDescent, TerminalApproach, DepartureClimb, Surface]`. (This reproduces `adsbrust::classify_aircraft_phase`'s `if/else` precedence on every boundary, e.g. `alt_baro = 10_000, baro_rate = 250 -> Cruise` and `alt_baro = 50, gs = 40, baro_rate = 0 -> TerminalApproach`.)
+**Boundary tie-break rule (`classify_phase`):** For every interior point in `(alt_baro, baro_rate, gs)` space, exactly one guard has strictly positive robustness `rho > 0.0`. On exact threshold boundaries where one or more guards tie at `rho == 0.0`, prefer any phase with `rho > 0.0`, and otherwise pick the first guard with `rho >= 0.0` in order: `[Cruise, EnrouteClimb, EnrouteDescent, TerminalApproach, DepartureClimb, Surface]`. For example, 10,000 feet and +250 feet per minute select Cruise.
 
 ## Transition Classification (`TransitionKind`)
 Variants: `Nominal`, `GoAround`, `StepClimb`, `AnomalousJump`.
@@ -82,4 +90,5 @@ Variants: `Nominal`, `GoAround`, `StepClimb`, `AnomalousJump`.
 - `Implies(ante, cons)`: `(-rho(ante)).max(rho(cons))` *(kept as a distinct AST variant so `RuleGate` and `RuleActivity` can inspect `ante` directly)*
 - `Historically { window: W, child }` / `Once { window: W, child }` at `(t, epoch_start)`:
   - If `t < epoch_start + W`, return `None` (`WarmingUp`).
-  - Otherwise let `lo = t - W` (`>= epoch_start`). Evaluate `child` at `lo` (via ZOH) **and** at every recorded sample timestamp `s` with `lo <= s <= t`. Fold with `min` (`Historically`) or `max` (`Once`). Any `None` propagates via `?`.
+  - Evaluate the child at **every integer second** from `t − W` through `t`, inclusive. A held value can expire even without an update. Fold with minimum for Historically or maximum for Once. Propagate missing evidence.
+  - The supplied policy windows are single-level. At report time, insufficient time since the relevant epoch gives `WarmingUp`. A full window with missing or stale evidence gives `Unavailable`.

@@ -1,61 +1,59 @@
-# Runtime enum 01 — Read a signal between samples
+# Runtime enum 01 — Keep and query separate histories
 
-← [00 · Set up the aircraft replay](00-setup.md) · [Chapters](README.md) · [02 · Classify a flight and change phase](02-transitions.md) →
+← [00 · Bind three independent producers](00-setup.md) · [Chapters](README.md) · [02 · Classify and commit one phase](02-transitions.md) →
 
-**What you'll have at the end** — A speed check that catches a violation between observations.
+**What you'll have at the end** — Evaluate a speed window without borrowing future or stale readings.
 
-**Before you start** — Continue from [00 · Set up the aircraft replay](00-setup.md).
+**Before you start** — Continue from [00 · Bind three independent producers](00-setup.md).
 
-**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Keep the empty `main`. Add types and functions at file scope. Run commands from the workspace root.
+**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Keep the producer types. Add history and formula evaluation.
 
-## 1. Represent a sample
+## 1. Route and validate one observation
 
-You observe 50 knots at second 0 and 25 knots at second 2. At second 4, ask whether speed stayed below 45 knots for the last three seconds. Checking only the recorded sample at second 2 would miss the violation. At second 1, the last known speed was still 50. This is the reason to implement held values before writing any phase code.
-
-Wrap `Duration` in `Timestamp` and derive ordering. Write `sec` and `frame` so a test can say `frame(2, 0., 0., 25.)`. A frame owns a timestamp and a map from static channel names to floating-point values. Start with `alt_baro`, `baro_rate` and `gs`.
+Use `BTreeMap<Name, VecDeque<Sample>>` as the trace. One deque per channel lets GPS update without changing the order of altitude samples. Import both collections from `std::collections`.
 
 ```rust
-use std::{
-    collections::{BTreeMap, VecDeque},
-    time::Duration,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Timestamp(Duration);
-fn sec(n: u64) -> Timestamp {
-    Timestamp(Duration::from_secs(n))
+const LOOKBACK: u64 = 10;
+const LIMIT: usize = LOOKBACK as usize + 2;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+    NonFinite,
 }
-type Name = &'static str;
-struct SampleFrame {
-    t: Timestamp,
-    values: BTreeMap<Name, f64>,
-}
-fn frame(t: u64, alt: f64, rate: f64, speed: f64) -> SampleFrame {
-    SampleFrame {
-        t: sec(t),
-        values: BTreeMap::from([("alt_baro", alt), ("baro_rate", rate), ("gs", speed)]),
-    }
-}
-```
-
-## 2. Hold a value across a gap
-
-Build `History` around `VecDeque<SampleFrame>`. In `push`, require increasing time. Keep a predecessor at the retention boundary and carry sparse values forward before eviction. In `get`, search backward for the latest observation of the requested channel at or before the query time. Check that a 50-knot observation at second 0 still reads 50 at second 1.
-
-```rust
 #[derive(Default)]
-struct History(VecDeque<SampleFrame>);
+struct History {
+    signals: BTreeMap<Name, VecDeque<Sample>>,
+    closed: Option<Timestamp>,
+}
+#[derive(Debug, PartialEq)]
+enum Reading {
+    Missing,
+    Stale,
+    Fresh(f64),
+}
 impl History {
-    fn push(&mut self, f: SampleFrame, horizon: Duration) { todo!() }
+    fn accept(&mut self, source: Source, s: Sample) -> Result<(), InputError> { todo!() }
+    fn close(&mut self, t: Timestamp) -> Result<(), InputError> { todo!() }
+    fn at(&self, key: Name, t: Timestamp) -> Reading { todo!() }
     fn get(&self, t: Timestamp, key: Name) -> Option<f64> { todo!() }
 }
 ```
 
-**Try it now.** Push speed 50 at second 0, then 25 at second 2. Assert that `h.get(sec(1), "gs")` returns `Some(50.)`. Once that passes, move on to formulas.
+Reject non-finite values, observations at or before closed time, and non-increasing timestamps in the selected queue. Reject overflow before appending. Keep other queues untouched.
 
-## 3. Evaluate one predicate, then a window
+## 2. Close time and prune each ring
 
-Define `Op` and `Formula` using the [quantitative rules](reference.md). Start `eval_at` with atoms, then add negation, conjunction, disjunction and implication. Use `Box` for a single child and `Vec` for a list. Add `past` as a constructor for `Historically`. For both temporal operators, check the epoch before subtracting time, probe the held value at the lower bound, then fold over later samples. Propagate missing values with `?`.
+A timer is a deadline. Reject repeated or decreasing deadlines. Keep the newest observation at or before `t.saturating_sub(LOOKBACK)` and every later one. While the **second** sample is still at or before the cutoff, pop the first. Do this independently per channel. Store the deadline in `closed`. The [reference](reference.md) explains the twelve-slot limit and what happens when a source runs ahead.
+
+## 3. Read only available evidence
+
+For `at`, find the newest sample at or before the query. Return Missing when absent. A GPS reading lasts ten seconds and the other instruments last eight. At the exact age limit the value is fresh. The phase channels introduced next chapter hold until updated. Use `get` to expose only fresh values as `Some`. Query within the retained lookback.
+
+**Checkpoint.** Add `separate_rings` from below now. Run it before adding formulas.
+
+## 4. Evaluate a past-time rule
 
 ```rust
 #[derive(Clone, Copy)]
@@ -75,124 +73,181 @@ enum Formula {
     And(Vec<Formula>),
     Or(Vec<Formula>),
     Implies(Box<Formula>, Box<Formula>),
-    Historically(Duration, Box<Formula>),
+    Historically(u64, Box<Formula>),
     #[cfg_attr(not(test), allow(dead_code))]
-    Once(Duration, Box<Formula>),
+    Once(u64, Box<Formula>),
 }
 use Formula::*;
 fn past(seconds: u64, f: Formula) -> Formula { todo!() }
-fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f64> {
-    todo!()
-}
+fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f64> { todo!() }
 ```
 
-## 4. Add a regression test
+Implement atoms and Boolean operators using the [margin table](reference.md). Build `past` with `Historically`. For each window, use checked subtraction and reject a start before the epoch. Probe **every integer second**, including both ends. A sensor can expire between observations. Use minimum for Historically and maximum for Once, propagating missing input.
 
-Place this test at file scope. The folded solution includes it too. Keep one copy of each definition if you use the solution.
+At second 4, the last three seconds start at 1. Speed was 50 at 0 and 25 at 2. The held speed at 1 violates a 45-knot cap by 5. Checking only observation times would miss it.
+
+## Check your work
+
+Add the tests below at file scope. Keep one copy of each test. Run these commands from the workspace root.
 
 ```rust
 #[test]
-fn held_boundary() {
+fn separate_rings() -> Result<(), InputError> {
     let mut h = History::default();
-    for (t, v) in [(0, 50.), (2, 25.)] {
-        h.push(frame(t, 0., 0., v), sec(10).0);
+    h.accept(Gps, Sample { at: 4, value: 30. })?;
+    h.accept(Altimeter, Sample { at: 2, value: 0. })?;
+    assert_eq!(h.at("gs", 3), Reading::Missing);
+    assert_eq!(h.at("alt_baro", 10), Reading::Fresh(0.));
+    assert_eq!(h.at("alt_baro", 11), Reading::Stale);
+    h.close(3)?;
+    assert_eq!(
+        h.accept(Variometer, Sample { at: 3, value: 1. }),
+        Err(InputError::Late)
+    );
+    assert_eq!(
+        h.accept(Gps, Sample { at: 4, value: 50. }),
+        Err(InputError::OutOfOrder)
+    );
+    assert_eq!(h.close(3), Err(InputError::Late));
+    Ok(())
+}
+
+#[test]
+fn held_boundary() -> Result<(), InputError> {
+    let mut h = History::default();
+    for (at, value) in [(0, 50.), (2, 25.)] {
+        h.accept(Gps, Sample { at, value })?;
     }
     let slow = Atom("gs", Lt, 45.);
     let rule = past(3, slow.clone());
-    assert_eq!(eval_at(&rule, &h, sec(4), sec(0)), Some(-5.));
-    assert_eq!(eval_at(&rule, &h, sec(4), sec(2)), None);
-    assert_eq!(eval_at(&rule, &h, sec(5), sec(2)), Some(20.));
+    assert_eq!(eval_at(&rule, &h, 4, 0), Some(-5.));
+    assert_eq!(eval_at(&rule, &h, 4, 2), None);
+    assert_eq!(eval_at(&rule, &h, 5, 2), Some(20.));
+    assert_eq!(eval_at(&Once(3, Box::new(slow)), &h, 4, 0), Some(20.));
     assert_eq!(
-        eval_at(&Once(sec(3).0, Box::new(slow)), &h, sec(4), sec(0)),
-        Some(20.)
-    );
-    assert_eq!(
-        eval_at(&Not(Box::new(Atom("missing", Eq, 1.))), &h, sec(4), sec(0)),
+        eval_at(&Not(Box::new(Atom("missing", Eq, 1.))), &h, 4, 0),
         None
     );
+    h.accept(Gps, Sample { at: 14, value: 20. })?;
+    assert_eq!(eval_at(&rule, &h, 14, 0), None);
+    Ok(())
 }
 ```
-
-## Check your work
 
 ```sh
 cargo test -p x_stl_phases --bin runtime
 ```
 
-The three-second check at second 4 returns −5. With an epoch of 2 it is still warming.
+A sample stamped 4 is invisible at 3. A gap in coverage produces no margin even if the endpoint is fresh.
 
-## Compare your work
+<details><summary>Hint · What to check first</summary>
 
-<details><summary>Hint 1 · Reasoning</summary>
-
-Draw the window from second 1 to second 4. Which observation owns the first second?
+Use `iter().rev().find(...)` on the selected queue. Only subtract the timestamp after excluding future observations.
 
 </details>
 
-<details><summary>Hint 2 · Rust APIs</summary>
+<details><summary>Solution · Keep and query separate histories</summary>
 
-Try `Duration::checked_sub`, `VecDeque::back` and `Iterator::try_fold`.
-
-</details>
-
-<details><summary>Hint 3 · Design</summary>
-
-`eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f64>` returns one margin.
-
-</details>
-
-<details><summary>Solution · Evaluate a held sample at the window boundary</summary>
-
-Append this block after the setup code. Keep the empty `main` until chapter 05.
-
-The deque keeps one predecessor for a window starting between observations. When an older frame leaves, its sparse channel values carry forward only if the next frame lacks them. The lower-bound probe catches the speed violation at second 1 even though no sample arrived then.
+Add these items alongside chapter 00. The block includes this chapter’s tests and replaces its partial snippets.
 
 ```rust
-use std::{
-    collections::{BTreeMap, VecDeque},
-    time::Duration,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Timestamp(Duration);
-fn sec(n: u64) -> Timestamp {
-    Timestamp(Duration::from_secs(n))
+// 01 — Independent histories and discrete-time STL
+const LOOKBACK: u64 = 10;
+const LIMIT: usize = LOOKBACK as usize + 2;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+    NonFinite,
 }
-type Name = &'static str;
-struct SampleFrame {
-    t: Timestamp,
-    values: BTreeMap<Name, f64>,
-}
-fn frame(t: u64, alt: f64, rate: f64, speed: f64) -> SampleFrame {
-    SampleFrame {
-        t: sec(t),
-        values: BTreeMap::from([("alt_baro", alt), ("baro_rate", rate), ("gs", speed)]),
-    }
-}
-
 #[derive(Default)]
-struct History(VecDeque<SampleFrame>);
+struct History {
+    signals: BTreeMap<Name, VecDeque<Sample>>,
+    closed: Option<Timestamp>,
+}
+#[derive(Debug, PartialEq)]
+enum Reading {
+    Missing,
+    Stale,
+    Fresh(f64),
+}
 impl History {
-    fn push(&mut self, f: SampleFrame, horizon: Duration) {
-        assert!(self.0.back().is_none_or(|prev| prev.t < f.t));
-        let cutoff = Timestamp(f.t.0.saturating_sub(horizon));
-        self.0.push_back(f);
-        // Carry the last observation of each sparse channel to the retained boundary.
-        while self.0.get(1).is_some_and(|next| next.t <= cutoff) {
-            let old = self.0.pop_front().unwrap();
-            let first = self.0.front_mut().unwrap();
-            for (key, v) in old.values {
-                first.values.entry(key).or_insert(v);
+    fn accept(&mut self, source: Source, s: Sample) -> Result<(), InputError> {
+        if !s.value.is_finite() {
+            return Err(InputError::NonFinite);
+        }
+        if self.closed.is_some_and(|t| s.at <= t) {
+            return Err(InputError::Late);
+        }
+        let q = self.signals.entry(source.channel()).or_default();
+        if q.back().is_some_and(|prev| s.at <= prev.at) {
+            return Err(InputError::OutOfOrder);
+        }
+        if q.len() >= LIMIT {
+            return Err(InputError::Full);
+        }
+        q.push_back(s);
+        Ok(())
+    }
+    fn close(&mut self, t: Timestamp) -> Result<(), InputError> {
+        if self.closed.is_some_and(|last| t <= last) {
+            return Err(InputError::Late);
+        }
+        let lo = t.saturating_sub(LOOKBACK);
+        for q in self.signals.values_mut() {
+            while q.get(1).is_some_and(|next| next.at <= lo) {
+                q.pop_front();
             }
+        }
+        self.closed = Some(t);
+        Ok(())
+    }
+    fn at(&self, key: Name, t: Timestamp) -> Reading {
+        let Some(s) = self
+            .signals
+            .get(key)
+            .and_then(|q| q.iter().rev().find(|s| s.at <= t))
+        else {
+            return Reading::Missing;
+        };
+        let max_age = match key {
+            "gs" => 10,
+            "alt_baro" | "baro_rate" => 8,
+            _ => return Reading::Fresh(s.value),
+        };
+        if t - s.at > max_age {
+            Reading::Stale
+        } else {
+            Reading::Fresh(s.value)
         }
     }
     fn get(&self, t: Timestamp, key: Name) -> Option<f64> {
-        self.0
-            .iter()
-            .rev()
-            .filter(|f| f.t <= t)
-            .find_map(|f| f.values.get(key).copied())
+        match self.at(key, t) {
+            Reading::Fresh(v) => Some(v),
+            _ => None,
+        }
     }
+}
+#[test]
+fn separate_rings() -> Result<(), InputError> {
+    let mut h = History::default();
+    h.accept(Gps, Sample { at: 4, value: 30. })?;
+    h.accept(Altimeter, Sample { at: 2, value: 0. })?;
+    assert_eq!(h.at("gs", 3), Reading::Missing);
+    assert_eq!(h.at("alt_baro", 10), Reading::Fresh(0.));
+    assert_eq!(h.at("alt_baro", 11), Reading::Stale);
+    h.close(3)?;
+    assert_eq!(
+        h.accept(Variometer, Sample { at: 3, value: 1. }),
+        Err(InputError::Late)
+    );
+    assert_eq!(
+        h.accept(Gps, Sample { at: 4, value: 50. }),
+        Err(InputError::OutOfOrder)
+    );
+    assert_eq!(h.close(3), Err(InputError::Late));
+    Ok(())
 }
 #[derive(Clone, Copy)]
 enum Op {
@@ -211,13 +266,13 @@ enum Formula {
     And(Vec<Formula>),
     Or(Vec<Formula>),
     Implies(Box<Formula>, Box<Formula>),
-    Historically(Duration, Box<Formula>),
+    Historically(u64, Box<Formula>),
     #[cfg_attr(not(test), allow(dead_code))]
-    Once(Duration, Box<Formula>),
+    Once(u64, Box<Formula>),
 }
 use Formula::*;
 fn past(seconds: u64, f: Formula) -> Formula {
-    Historically(sec(seconds).0, Box::new(f))
+    Historically(seconds, Box::new(f))
 }
 fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f64> {
     let eval = |x: &Formula| eval_at(x, h, t, epoch);
@@ -237,13 +292,17 @@ fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f
         And(xs) => xs.iter().try_fold(inf, |v, x| Some(v.min(eval(x)?)))?,
         Or(xs) => xs.iter().try_fold(-inf, |v, x| Some(v.max(eval(x)?)))?,
         Historically(w, x) | Once(w, x) => {
-            let lo = Timestamp(t.0.checked_sub(*w)?);
+            let lo = t.checked_sub(*w)?;
             if lo < epoch {
                 return None;
             }
-            let mut v = eval_at(x, h, lo, epoch)?;
-            for s in h.0.iter().filter(|s| lo < s.t && s.t <= t) {
-                let r = eval_at(x, h, s.t, epoch)?;
+            let mut v = if matches!(f, Historically(..)) {
+                inf
+            } else {
+                -inf
+            };
+            for instant in lo..=t {
+                let r = eval_at(x, h, instant, epoch)?;
                 v = if matches!(f, Historically(..)) {
                     v.min(r)
                 } else {
@@ -255,24 +314,24 @@ fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f
     })
 }
 #[test]
-fn held_boundary() {
+fn held_boundary() -> Result<(), InputError> {
     let mut h = History::default();
-    for (t, v) in [(0, 50.), (2, 25.)] {
-        h.push(frame(t, 0., 0., v), sec(10).0);
+    for (at, value) in [(0, 50.), (2, 25.)] {
+        h.accept(Gps, Sample { at, value })?;
     }
     let slow = Atom("gs", Lt, 45.);
     let rule = past(3, slow.clone());
-    assert_eq!(eval_at(&rule, &h, sec(4), sec(0)), Some(-5.));
-    assert_eq!(eval_at(&rule, &h, sec(4), sec(2)), None);
-    assert_eq!(eval_at(&rule, &h, sec(5), sec(2)), Some(20.));
+    assert_eq!(eval_at(&rule, &h, 4, 0), Some(-5.));
+    assert_eq!(eval_at(&rule, &h, 4, 2), None);
+    assert_eq!(eval_at(&rule, &h, 5, 2), Some(20.));
+    assert_eq!(eval_at(&Once(3, Box::new(slow)), &h, 4, 0), Some(20.));
     assert_eq!(
-        eval_at(&Once(sec(3).0, Box::new(slow)), &h, sec(4), sec(0)),
-        Some(20.)
-    );
-    assert_eq!(
-        eval_at(&Not(Box::new(Atom("missing", Eq, 1.))), &h, sec(4), sec(0)),
+        eval_at(&Not(Box::new(Atom("missing", Eq, 1.))), &h, 4, 0),
         None
     );
+    h.accept(Gps, Sample { at: 14, value: 20. })?;
+    assert_eq!(eval_at(&rule, &h, 14, 0), None);
+    Ok(())
 }
 ```
 
@@ -280,4 +339,4 @@ fn held_boundary() {
 
 ---
 
-← [00 · Set up the aircraft replay](00-setup.md) · [Chapters](README.md) · [02 · Classify a flight and change phase](02-transitions.md) →
+← [00 · Bind three independent producers](00-setup.md) · [Chapters](README.md) · [02 · Classify and commit one phase](02-transitions.md) →

@@ -1,64 +1,70 @@
-# Foundations 04 — Retain a bounded history
+# Foundations 04 — Bound each signal’s history
 
-← [03 · Read a trace by row or column](03-trace.md) · [Chapters](README.md) · [05 · Look up a value between readings](05-lookup.md) →
+← [03 · Route independent producers](03-trace.md) · [Chapters](README.md) · [05 · Read a signal as of a decision time](05-lookup.md) →
 
-**What you'll have at the end** — A rolling two-second window that preserves a reading from before its left edge.
+**What you'll have at the end** — Retain separate rolling histories and reject late or excess input explicitly.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Keep all previous code. Add this chapter’s items at file scope.
+**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Update `Signal` first, then add `History`.
 
-The **trace** is the entire trip. The **history** is what the live monitor keeps. A rule looking back two seconds at second 5 needs the speed at second 3. The frame at 3 contains only distance. If you drop everything before 3, you lose the speed of 30 observed at 2.
+## 1. Give each signal its own ring
 
-| After receiving | Window | Frames retained | Speed at left edge |
-|---|---|---|---|
-| 3 | [1, 3] | 0, 2, 3 | 80 from second 0 |
-| 4 | [2, 4] | 2, 3, 4 | 30 from second 2 |
-| 5 | [3, 5] | 3, 4, 5 | 30 carried into frame 3 |
+Keep the `Signal` interface from chapter 02. In its implementation, import `std::collections::VecDeque`, change `Vec<Sample>` to `VecDeque<Sample>`, `Vec::new()` to `VecDeque::new()`, `last()` to `back()` and the inner vector’s `push(s)` to `push_back(s)`. Keep `Signal::push` itself. Run the first four tests before proceeding.
 
-Only the history copy carries values forward. A carried value preserves the last known level and loses its original measurement time. Keep that timestamp too if you later need a freshness check.
+## 2. Decide when time is closed
 
-## 1. Set the retention horizon
+`accept` buffers observations. `close(t)` is a separate instruction from the coordinator. It means “make the decision for t using what has arrived, and never revise it.” After closing t, reject any reading dated at or before t. Reject repeated or backward closes. A sender’s newest timestamp cannot close time on behalf of other senders.
 
-Use `VecDeque<Frame>` as a ring buffer. The horizon is the maximum lookback across rules. Here it is two seconds. Strictly increasing integer seconds bound the retained length to at most three frames after each push, including the boundary frame. A faster clock or multiple readings per timestamp changes that calculation.
+This is an explicit deadline policy. It makes replay deterministic for a given message order, but a delayed reading can miss a decision. If you need to wait for complete data, advance only after every required producer has promised it is finished through t, or define a timeout. Never infer that promise from silence.
 
-Type this outline once. Replace each `todo!()` as you work through the steps.
+## 3. Bound memory without erasing evidence
+
+Our longest rule looks back two seconds. With at most one sample per channel per integer second, that is three positions including both endpoints. Reserve a fourth position for input ahead of the current decision. This educational limit assumes the coordinator closes frequently. When a ring is full, return `Full` before mutation. The caller must handle overload. The final replay stops on an error.
+
+At close, compute `cutoff = t.saturating_sub(LOOKBACK)`. For each signal separately, remove its oldest sample while its **second** sample is still at or before the cutoff. This preserves the last value at the left edge, including its real observation time. With range at 1 and speed at 2, 3, 4 and 5, closing 5 keeps range at 1 and speeds at 3, 4 and 5. Chapter 05 decides whether that old range is usable.
+
+## Write the code
+
+Add this outline at file scope and fill in each placeholder in the order described above.
 
 ```rust
-use std::collections::VecDeque;
+// 04 — Bounded history
+const LOOKBACK: u64 = 2;
+const BUFFER_LIMIT: usize = LOOKBACK as usize + 2;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+}
 struct History {
-    horizon: u64,
-    frames: VecDeque<Frame>,
+    trace: Trace,
+    closed: Option<u64>,
 }
 impl History {
-    fn new(horizon: u64) -> Self { todo!() }
-    fn push(&mut self, f: Frame) -> Result<(), OutOfOrder> { todo!() }
+    fn new() -> Self { todo!() }
+    fn accept(&mut self, e: Event) -> Result<(), InputError> { todo!() }
+    fn close(&mut self, t: u64) -> Result<(), InputError> { todo!() }
 }
 ```
 
-## 2. Validate and append
-
-Reject duplicate or decreasing times before changing the deque. Compute `cutoff = f.at.saturating_sub(self.horizon)` before moving `f` into the back.
-
-## 3. Evict without losing the boundary
-
-While the second frame is at or before the cutoff, pop the front. Carry each of its values into the new front only when that channel is absent there. The second-frame condition keeps one predecessor if the window starts in a gap. Test the first five rows by hand before writing the loop.
-
 ## Check your work
 
-Add this test at file scope. Run the whole binary’s test suite from the workspace root.
+Add the following at file scope. Run the commands from the workspace root.
 
 ```rust
 #[test]
-fn preserve_the_left_boundary() -> Result<(), OutOfOrder> {
-    let mut h = History::new(2);
-    for f in trip().0.into_iter().take(5) {
-        h.push(f)?;
+fn prune_each_signal_separately() -> Result<(), InputError> {
+    let mut h = History::new();
+    h.accept(event(Rangefinder, 1, 2))?;
+    for t in 2..=5 {
+        h.accept(event(WheelEncoder, t, 5))?;
     }
-    let first = h.frames.front().unwrap();
-    assert_eq!(first.at, 3);
-    assert_eq!(first.values[&Speed], 30);
-    assert_eq!(h.frames.len(), 3);
-    assert_eq!(h.push(Frame::new(5, None, None)), Err(OutOfOrder));
-    assert_eq!(h.frames.front().unwrap().at, 3);
+    assert_eq!(h.accept(event(WheelEncoder, 6, 0)), Err(InputError::Full));
+    h.close(5)?;
+    assert_eq!(h.trace.speed.samples[0].at, 3);
+    assert_eq!(h.trace.distance.samples[0].at, 1);
+    assert_eq!(h.accept(event(Rangefinder, 4, 8)), Err(InputError::Late));
+    h.accept(event(WheelEncoder, 6, 0))?;
     Ok(())
 }
 ```
@@ -67,48 +73,96 @@ fn preserve_the_left_boundary() -> Result<(), OutOfOrder> {
 cargo test -p x_stl_phases --bin foundations
 ```
 
-At second 5 the first retained frame is at 3 and carries speed 30. A rejected duplicate leaves it there.
+The fifth speed update is refused until the coordinator frees space. A late range update cannot rewrite the prior decision.
 
-<details><summary>Hint · How do I preserve a newer observation?</summary>
+<details><summary>Hint · What to watch for</summary>
 
-`first.values.entry(channel).or_insert(value)` leaves an existing reading alone. `get(1)` looks at the second frame without removing the first.
+Use `get(1)` before `pop_front`. Never rewrite a sample’s original time.
 
 </details>
 
-<details><summary>Solution · Retain a bounded history</summary>
+<details><summary>Solution · Update the chapter 02 signal first</summary>
 
-Keep the test above. Replace only this chapter’s implementation with the following code.
+Replace the chapter 02 implementation and keep its test.
 
 ```rust
-// 04 — History
+// 02 — Signals
+#[derive(Debug, PartialEq, Eq)]
+struct OutOfOrder;
+
 use std::collections::VecDeque;
-struct History {
-    horizon: u64,
-    frames: VecDeque<Frame>,
+struct Signal {
+    channel: Channel,
+    samples: VecDeque<Sample>,
 }
-impl History {
-    fn new(horizon: u64) -> Self {
+impl Signal {
+    fn new(channel: Channel) -> Self {
         Self {
-            horizon,
-            frames: VecDeque::new(),
+            channel,
+            samples: VecDeque::new(),
         }
     }
-    fn push(&mut self, f: Frame) -> Result<(), OutOfOrder> {
-        if self.frames.back().is_some_and(|last| f.at <= last.at) {
+    fn push(&mut self, s: Sample) -> Result<(), OutOfOrder> {
+        if self.samples.back().is_some_and(|last| s.at <= last.at) {
             return Err(OutOfOrder);
         }
-        let cutoff = f.at.saturating_sub(self.horizon);
-        self.frames.push_back(f);
-        // Keep the last frame at or before the cutoff, including held sparse values.
-        while self.frames.get(1).is_some_and(|next| next.at <= cutoff) {
-            if let Some(old) = self.frames.pop_front()
-                && let Some(first) = self.frames.front_mut()
-            {
-                for (channel, value) in old.values {
-                    first.values.entry(channel).or_insert(value);
-                }
+        self.samples.push_back(s);
+        Ok(())
+    }
+}
+```
+
+</details>
+
+<details><summary>Solution · Bound each signal’s history</summary>
+
+Keep the tests above. Replace this chapter’s outline with the following implementation.
+
+```rust
+// 04 — Bounded history
+const LOOKBACK: u64 = 2;
+const BUFFER_LIMIT: usize = LOOKBACK as usize + 2;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+}
+struct History {
+    trace: Trace,
+    closed: Option<u64>,
+}
+impl History {
+    fn new() -> Self {
+        Self {
+            trace: Trace::new(),
+            closed: None,
+        }
+    }
+    fn accept(&mut self, e: Event) -> Result<(), InputError> {
+        if self.closed.is_some_and(|t| e.sample.at <= t) {
+            return Err(InputError::Late);
+        }
+        let signal = match e.source.channel() {
+            Distance => &self.trace.distance,
+            Speed => &self.trace.speed,
+        };
+        if signal.samples.len() >= BUFFER_LIMIT {
+            return Err(InputError::Full);
+        }
+        self.trace.ingest(e).map_err(|_| InputError::OutOfOrder)
+    }
+    fn close(&mut self, t: u64) -> Result<(), InputError> {
+        if self.closed.is_some_and(|last| t <= last) {
+            return Err(InputError::Late);
+        }
+        let cutoff = t.saturating_sub(LOOKBACK);
+        for signal in [&mut self.trace.distance, &mut self.trace.speed] {
+            while signal.samples.get(1).is_some_and(|s| s.at <= cutoff) {
+                signal.samples.pop_front();
             }
         }
+        self.closed = Some(t);
         Ok(())
     }
 }
@@ -118,4 +172,4 @@ impl History {
 
 ---
 
-← [03 · Read a trace by row or column](03-trace.md) · [Chapters](README.md) · [05 · Look up a value between readings](05-lookup.md) →
+← [03 · Route independent producers](03-trace.md) · [Chapters](README.md) · [05 · Read a signal as of a decision time](05-lookup.md) →

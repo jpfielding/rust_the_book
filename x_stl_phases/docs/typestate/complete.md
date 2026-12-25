@@ -1,58 +1,171 @@
 # Typestate — Complete program
 
-← [05 · Hand off policies in flight](05-flight.md) · [Chapters](README.md) · [Further exercises](further.md)
+← [05 · Replay a complete flight](05-flight.md) · [Chapters](README.md) · [Further exercises](further.md)
 
+Run your practice binary from the workspace root.
 
-<details><summary>Solution · Full typestate aircraft monitor and tests</summary>
+```sh
+cargo test -p x_stl_phases --bin typestate
+cargo run -p x_stl_phases --bin typestate
+```
 
-This is the entire [runnable example](../../examples/typestate.rs). From the workspace root, run `cargo test -p x_stl_phases --example typestate` and `cargo run -p x_stl_phases --example typestate`. Compare the handoffs with the other aircraft edition. Both should print the same eight changes, including a go-around.
+## Check the handoffs
+
+Both aircraft tracks must produce these same eight transitions. Compare the times with the most recent observation on each channel.
+
+```text
+13s  HANDOFF Surface -> DepartureClimb Nominal
+26s  HANDOFF DepartureClimb -> EnrouteClimb Nominal
+33s  HANDOFF EnrouteClimb -> Cruise Nominal
+40s  HANDOFF Cruise -> EnrouteDescent Nominal
+47s  HANDOFF EnrouteDescent -> TerminalApproach Nominal
+53s  HANDOFF TerminalApproach -> DepartureClimb GoAround
+59s  HANDOFF DepartureClimb -> TerminalApproach Nominal
+65s  HANDOFF TerminalApproach -> Surface Nominal
+```
+
+<details><summary>Solution · Complete monitor, replay and tests</summary>
 
 ```rust
-use std::{
-    collections::{BTreeMap, VecDeque},
-    time::Duration,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Timestamp(Duration);
-fn sec(n: u64) -> Timestamp {
-    Timestamp(Duration::from_secs(n))
-}
+// 00 — One aircraft, three producers
+use std::collections::{BTreeMap, VecDeque};
 type Name = &'static str;
-struct SampleFrame {
-    t: Timestamp,
-    values: BTreeMap<Name, f64>,
+type Timestamp = u64;
+
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Altimeter,
+    Variometer,
+    Gps,
 }
-fn frame(t: u64, alt: f64, rate: f64, speed: f64) -> SampleFrame {
-    SampleFrame {
-        t: sec(t),
-        values: BTreeMap::from([("alt_baro", alt), ("baro_rate", rate), ("gs", speed)]),
+use Source::*;
+impl Source {
+    fn channel(self) -> Name {
+        match self {
+            Altimeter => "alt_baro",
+            Variometer => "baro_rate",
+            Gps => "gs",
+        }
     }
 }
+#[derive(Debug, Clone, Copy)]
+struct Sample {
+    at: Timestamp,
+    value: f64,
+}
+#[derive(Debug, Clone, Copy)]
+enum Message {
+    Observe(Source, Sample),
+    Evaluate(Timestamp),
+}
+use Message::*;
+fn reading(source: Source, at: Timestamp, value: f64) -> Message {
+    Observe(source, Sample { at, value })
+}
+#[test]
+fn source_binding() {
+    assert_eq!(Altimeter.channel(), "alt_baro");
+    assert_eq!(Variometer.channel(), "baro_rate");
+    assert_eq!(Gps.channel(), "gs");
+}
 
+// 01 — Independent histories and discrete-time STL
+const LOOKBACK: u64 = 10;
+const LIMIT: usize = LOOKBACK as usize + 2;
+#[derive(Debug, PartialEq, Eq)]
+enum InputError {
+    Late,
+    OutOfOrder,
+    Full,
+    NonFinite,
+}
 #[derive(Default)]
-struct History(VecDeque<SampleFrame>);
+struct History {
+    signals: BTreeMap<Name, VecDeque<Sample>>,
+    closed: Option<Timestamp>,
+}
+#[derive(Debug, PartialEq)]
+enum Reading {
+    Missing,
+    Stale,
+    Fresh(f64),
+}
 impl History {
-    fn push(&mut self, f: SampleFrame, horizon: Duration) {
-        assert!(self.0.back().is_none_or(|prev| prev.t < f.t));
-        let cutoff = Timestamp(f.t.0.saturating_sub(horizon));
-        self.0.push_back(f);
-        // Carry the last observation of each sparse channel to the retained boundary.
-        while self.0.get(1).is_some_and(|next| next.t <= cutoff) {
-            let old = self.0.pop_front().unwrap();
-            let first = self.0.front_mut().unwrap();
-            for (key, v) in old.values {
-                first.values.entry(key).or_insert(v);
+    fn accept(&mut self, source: Source, s: Sample) -> Result<(), InputError> {
+        if !s.value.is_finite() {
+            return Err(InputError::NonFinite);
+        }
+        if self.closed.is_some_and(|t| s.at <= t) {
+            return Err(InputError::Late);
+        }
+        let q = self.signals.entry(source.channel()).or_default();
+        if q.back().is_some_and(|prev| s.at <= prev.at) {
+            return Err(InputError::OutOfOrder);
+        }
+        if q.len() >= LIMIT {
+            return Err(InputError::Full);
+        }
+        q.push_back(s);
+        Ok(())
+    }
+    fn close(&mut self, t: Timestamp) -> Result<(), InputError> {
+        if self.closed.is_some_and(|last| t <= last) {
+            return Err(InputError::Late);
+        }
+        let lo = t.saturating_sub(LOOKBACK);
+        for q in self.signals.values_mut() {
+            while q.get(1).is_some_and(|next| next.at <= lo) {
+                q.pop_front();
             }
+        }
+        self.closed = Some(t);
+        Ok(())
+    }
+    fn at(&self, key: Name, t: Timestamp) -> Reading {
+        let Some(s) = self
+            .signals
+            .get(key)
+            .and_then(|q| q.iter().rev().find(|s| s.at <= t))
+        else {
+            return Reading::Missing;
+        };
+        let max_age = match key {
+            "gs" => 10,
+            "alt_baro" | "baro_rate" => 8,
+            _ => return Reading::Fresh(s.value),
+        };
+        if t - s.at > max_age {
+            Reading::Stale
+        } else {
+            Reading::Fresh(s.value)
         }
     }
     fn get(&self, t: Timestamp, key: Name) -> Option<f64> {
-        self.0
-            .iter()
-            .rev()
-            .filter(|f| f.t <= t)
-            .find_map(|f| f.values.get(key).copied())
+        match self.at(key, t) {
+            Reading::Fresh(v) => Some(v),
+            _ => None,
+        }
     }
+}
+#[test]
+fn separate_rings() -> Result<(), InputError> {
+    let mut h = History::default();
+    h.accept(Gps, Sample { at: 4, value: 30. })?;
+    h.accept(Altimeter, Sample { at: 2, value: 0. })?;
+    assert_eq!(h.at("gs", 3), Reading::Missing);
+    assert_eq!(h.at("alt_baro", 10), Reading::Fresh(0.));
+    assert_eq!(h.at("alt_baro", 11), Reading::Stale);
+    h.close(3)?;
+    assert_eq!(
+        h.accept(Variometer, Sample { at: 3, value: 1. }),
+        Err(InputError::Late)
+    );
+    assert_eq!(
+        h.accept(Gps, Sample { at: 4, value: 50. }),
+        Err(InputError::OutOfOrder)
+    );
+    assert_eq!(h.close(3), Err(InputError::Late));
+    Ok(())
 }
 #[derive(Clone, Copy)]
 enum Op {
@@ -71,13 +184,13 @@ enum Formula {
     And(Vec<Formula>),
     Or(Vec<Formula>),
     Implies(Box<Formula>, Box<Formula>),
-    Historically(Duration, Box<Formula>),
+    Historically(u64, Box<Formula>),
     #[cfg_attr(not(test), allow(dead_code))]
-    Once(Duration, Box<Formula>),
+    Once(u64, Box<Formula>),
 }
 use Formula::*;
 fn past(seconds: u64, f: Formula) -> Formula {
-    Historically(sec(seconds).0, Box::new(f))
+    Historically(seconds, Box::new(f))
 }
 fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f64> {
     let eval = |x: &Formula| eval_at(x, h, t, epoch);
@@ -97,13 +210,17 @@ fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f
         And(xs) => xs.iter().try_fold(inf, |v, x| Some(v.min(eval(x)?)))?,
         Or(xs) => xs.iter().try_fold(-inf, |v, x| Some(v.max(eval(x)?)))?,
         Historically(w, x) | Once(w, x) => {
-            let lo = Timestamp(t.0.checked_sub(*w)?);
+            let lo = t.checked_sub(*w)?;
             if lo < epoch {
                 return None;
             }
-            let mut v = eval_at(x, h, lo, epoch)?;
-            for s in h.0.iter().filter(|s| lo < s.t && s.t <= t) {
-                let r = eval_at(x, h, s.t, epoch)?;
+            let mut v = if matches!(f, Historically(..)) {
+                inf
+            } else {
+                -inf
+            };
+            for instant in lo..=t {
+                let r = eval_at(x, h, instant, epoch)?;
                 v = if matches!(f, Historically(..)) {
                     v.min(r)
                 } else {
@@ -115,24 +232,24 @@ fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f
     })
 }
 #[test]
-fn held_boundary() {
+fn held_boundary() -> Result<(), InputError> {
     let mut h = History::default();
-    for (t, v) in [(0, 50.), (2, 25.)] {
-        h.push(frame(t, 0., 0., v), sec(10).0);
+    for (at, value) in [(0, 50.), (2, 25.)] {
+        h.accept(Gps, Sample { at, value })?;
     }
     let slow = Atom("gs", Lt, 45.);
     let rule = past(3, slow.clone());
-    assert_eq!(eval_at(&rule, &h, sec(4), sec(0)), Some(-5.));
-    assert_eq!(eval_at(&rule, &h, sec(4), sec(2)), None);
-    assert_eq!(eval_at(&rule, &h, sec(5), sec(2)), Some(20.));
+    assert_eq!(eval_at(&rule, &h, 4, 0), Some(-5.));
+    assert_eq!(eval_at(&rule, &h, 4, 2), None);
+    assert_eq!(eval_at(&rule, &h, 5, 2), Some(20.));
+    assert_eq!(eval_at(&Once(3, Box::new(slow)), &h, 4, 0), Some(20.));
     assert_eq!(
-        eval_at(&Once(sec(3).0, Box::new(slow)), &h, sec(4), sec(0)),
-        Some(20.)
-    );
-    assert_eq!(
-        eval_at(&Not(Box::new(Atom("missing", Eq, 1.))), &h, sec(4), sec(0)),
+        eval_at(&Not(Box::new(Atom("missing", Eq, 1.))), &h, 4, 0),
         None
     );
+    h.accept(Gps, Sample { at: 14, value: 20. })?;
+    assert_eq!(eval_at(&rule, &h, 14, 0), None);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -221,6 +338,7 @@ fn classify_transition(a: FlightPhase, b: FlightPhase) -> TransitionKind {
 #[derive(Default)]
 struct Core {
     handoff: Option<PolicyHandoff>,
+    waiting: bool,
     history: History,
     start: Option<Timestamp>,
     entered: Option<Timestamp>,
@@ -229,21 +347,21 @@ struct Core {
     transitions: Vec<(Timestamp, FlightPhase, FlightPhase, TransitionKind, f64)>,
 }
 impl Core {
-    fn ingest(&mut self, f: SampleFrame, hold: u64) -> FlightPhase {
-        let t = f.t;
+    fn candidate(&mut self) -> FlightPhase {
+        let t = self.now();
         self.start.get_or_insert(t);
-        let has_alt = f.values.contains_key("alt_baro");
-        self.history.push(f, sec(10.max(hold)).0);
         self.pending = None;
+        self.waiting = false;
         self.handoff = None;
-        if has_alt {
-            classify_phase(&self.history, t)
-        } else {
-            Unknown
-        }
+        let target = classify_phase(&self.history, t);
+        self.waiting = target == Unknown;
+        target
+    }
+    fn now(&self) -> Timestamp {
+        self.history.closed.expect("evaluate closes time first")
     }
     fn enter(&mut self, from: FlightPhase, to: FlightPhase, rho: f64) {
-        let t = self.history.0.back().unwrap().t;
+        let t = self.now();
         self.entered = Some(t);
         if from != Unknown {
             self.handoff = Some(compute_policy_handoff(from, to, &standing()));
@@ -253,12 +371,20 @@ impl Core {
         }
     }
     fn stamp(&mut self, p: FlightPhase) {
-        let f = self.history.0.back_mut().unwrap();
-        f.values.insert("flight_phase_id", p.id());
-        f.values.insert(
-            "flight_phase_prev_id",
-            self.previous.unwrap_or(Unknown).id(),
-        );
+        let at = self.now();
+        for (name, value) in [
+            ("flight_phase_id", p.id()),
+            (
+                "flight_phase_prev_id",
+                self.previous.unwrap_or(Unknown).id(),
+            ),
+        ] {
+            self.history
+                .signals
+                .entry(name)
+                .or_default()
+                .push_back(Sample { at, value });
+        }
     }
 }
 #[test]
@@ -268,7 +394,11 @@ fn boundaries_and_edges() {
         (10000., 251., 200., EnrouteClimb),
         (50., 0., 40., TerminalApproach),
     ] {
-        assert_eq!(Core::default().ingest(frame(0, alt, r, gs), 0), p);
+        let mut h = History::default();
+        for (source, value) in [(Gps, gs), (Altimeter, alt), (Variometer, r)] {
+            h.accept(source, Sample { at: 0, value }).unwrap();
+        }
+        assert_eq!(classify_phase(&h, 0), p);
     }
     let mut counts = [0; 4];
     for a in FlightPhase::RIBBON {
@@ -374,7 +504,7 @@ mod typed {
                         $(Self::$p(m) => &m.core),+
                     }
                 }
-                fn core_mut(&mut self) -> &mut Core {
+                pub(super) fn core_mut(&mut self) -> &mut Core {
                     match self {
                         Self::AwaitingPhase(c) => c,
                         $(Self::$p(m) => &mut m.core),+
@@ -456,8 +586,8 @@ mod typed {
                 Self::AwaitingPhase(_) => unreachable!(),
             }
         }
-        pub(super) fn step(mut self, f: SampleFrame, hold: u64) -> Self {
-            let target = self.core_mut().ingest(f, hold);
+        pub(super) fn step(mut self, hold: u64) -> Self {
+            let target = self.core_mut().candidate();
             if target != Unknown && target != self.phase() {
                 self = self.advance(target, hold);
                 if self.phase() != target {
@@ -473,28 +603,49 @@ mod typed {
 use typed::FlightMonitor;
 type Machine = FlightMonitor;
 impl Machine {
-    fn feed(self, f: SampleFrame, hold: u64) -> Self {
-        self.step(f, hold)
+    fn advance_closed(self, hold: u64) -> Self {
+        self.step(hold)
     }
     fn view(&self) -> (FlightPhase, &Core) {
         (self.phase(), self.core())
     }
 }
+impl Machine {
+    fn observe(&mut self, source: Source, s: Sample) -> Result<(), InputError> {
+        self.core_mut().history.accept(source, s)
+    }
+    fn evaluate(&mut self, t: Timestamp, hold: u64) -> Result<(), InputError> {
+        // Validate before moving a typed monitor out of the caller.
+        self.core_mut().history.close(t)?;
+        let current = std::mem::take(self);
+        *self = current.advance_closed(hold);
+        Ok(())
+    }
+}
 #[test]
-fn instant() {
-    let m = Machine::default()
-        .feed(frame(0, 0., 0., 15.), 0)
-        .feed(frame(5, 120., 900., 135.), 0);
+fn instant() -> Result<(), InputError> {
+    let mut m = Machine::default();
+    m.observe(Gps, Sample { at: 0, value: 15. })?;
+    m.observe(Altimeter, Sample { at: 0, value: 0. })?;
+    m.evaluate(0, 0)?;
+    assert_eq!(m.view().0, Surface);
+    m.observe(Variometer, Sample { at: 5, value: 900. })?;
+    m.observe(Altimeter, Sample { at: 4, value: 120. })?;
+    assert_eq!(m.view().0, Surface);
+    m.evaluate(5, 0)?;
     let (p, c) = m.view();
     assert_eq!(p, DepartureClimb);
     assert_eq!(c.transitions.len(), 1);
-    assert_eq!(c.history.get(sec(5), "flight_phase_prev_id"), Some(0.));
-    assert_eq!(c.history.get(sec(5), "flight_phase_id"), Some(1.));
+    assert_eq!(c.history.get(5, "flight_phase_prev_id"), Some(0.));
+    assert_eq!(c.history.get(5, "flight_phase_id"), Some(1.));
+    assert_eq!(m.evaluate(5, 0), Err(InputError::Late));
+    assert_eq!(m.view().0, DepartureClimb);
+    Ok(())
 }
 
 impl Core {
     fn evidence(&self, target: FlightPhase, hold: u64) -> Option<f64> {
-        let t = self.history.0.back()?.t;
+        let t = self.now();
         let guard = phase_guard(target);
         let Some(epoch) = self.entered else {
             return eval_at(&guard, &self.history, t, t);
@@ -503,34 +654,39 @@ impl Core {
     }
 }
 #[test]
-fn glitch_then_liftoff() {
+fn timer_confirms_departure() -> Result<(), InputError> {
     let mut m = Machine::default();
-    for (t, a, r, g) in [
-        (0, 0., 0., 20.),
-        (10, 80., 600., 120.),
-        (11, 0., 0., 22.),
-        (20, 120., 1200., 135.),
-        (21, 220., 1400., 150.),
-        (23, 500., 1500., 170.),
-        (24, 10200., 1000., 260.),
-        (26, 10500., 1000., 260.),
-        (27, 10700., 1000., 260.),
+    for msg in [
+        reading(Gps, 0, 20.),
+        reading(Altimeter, 0, 0.),
+        Evaluate(0),
+        reading(Variometer, 1, 700.),
+        reading(Altimeter, 1, 100.),
+        Evaluate(1),
+        reading(Variometer, 2, 0.),
+        reading(Altimeter, 2, 0.),
+        Evaluate(2),
+        reading(Gps, 5, 135.),
+        reading(Altimeter, 4, 120.),
+        reading(Variometer, 5, 1200.),
+        Evaluate(5),
+        Evaluate(7),
+        Evaluate(8),
+        Evaluate(19),
     ] {
-        m = m.feed(frame(t, a, r, g), 3);
-        let (p, c) = m.view();
-        assert_eq!(
-            p,
-            match t {
-                0..=21 => Surface,
-                23..=26 => DepartureClimb,
-                _ => EnrouteClimb,
+        match msg {
+            Observe(src, s) => m.observe(src, s)?,
+            Evaluate(t) => {
+                m.evaluate(t, 3)?;
+                let (p, c) = m.view();
+                assert_eq!(p, if t < 8 { Surface } else { DepartureClimb });
+                assert_eq!(c.pending.is_some(), matches!(t, 1 | 5 | 7));
+                assert_eq!(c.waiting, t == 19);
             }
-        );
-        assert_eq!(c.pending.is_some(), matches!(t, 10 | 20 | 21 | 24 | 26));
+        }
     }
-    let (_, c) = m.view();
-    assert_eq!(c.transitions[0].4, 90.);
-    assert_eq!(c.transitions[1].4, 200.);
+    assert_eq!(m.view().1.transitions.len(), 1);
+    Ok(())
 }
 
 type Rules = Vec<(Name, Formula)>;
@@ -674,6 +830,7 @@ fn policies(p: FlightPhase, rules: &Rules, enabled: bool) -> PhasePolicySet {
 enum RuleEval {
     Paused,
     WarmingUp,
+    Unavailable,
     Satisfied(f64),
     Violated(f64),
 }
@@ -724,15 +881,19 @@ fn gates() {
     );
     assert_eq!(policies(DepartureClimb, &rules, false).ids.len(), 1);
     assert_eq!(policies(Cruise, &rules, true).always_on_standing, 2);
-    let m = Machine::default().feed(frame(0, 30000., 0., 420.), 0);
+    let mut m = Machine::default();
+    for (src, value) in [(Altimeter, 30000.), (Variometer, 0.), (Gps, 420.)] {
+        m.observe(src, Sample { at: 0, value }).unwrap();
+    }
+    m.evaluate(0, 0).unwrap();
     let (p, c) = m.view();
     let states: Vec<_> = rules
         .iter()
-        .map(|(_, f)| rule_activity(f, Satisfied(1.), p, &c.history, sec(0)))
+        .map(|(_, f)| rule_activity(f, Satisfied(1.), p, &c.history, 0))
         .collect();
     assert_eq!(states, [Live, Armed, Dormant, Dormant]);
     assert_eq!(
-        rule_activity(&rules[2].1, Violated(-1.), p, &c.history, sec(0)),
+        rule_activity(&rules[2].1, Violated(-1.), p, &c.history, 0),
         Live
     );
     assert_eq!(
@@ -768,6 +929,7 @@ fn compute_policy_handoff(from: FlightPhase, to: FlightPhase, rules: &Rules) -> 
     }
 }
 struct StepReport {
+    waiting: bool,
     phase: FlightPhase,
     pending: Option<FlightPhase>,
     handoff: Option<PolicyHandoff>,
@@ -775,7 +937,8 @@ struct StepReport {
 }
 fn assess(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> RuleEval {
     match eval_at(f, h, t, epoch) {
-        None => WarmingUp,
+        None if matches!(f, Historically(w,_)|Once(w,_) if t.saturating_sub(epoch)<*w) => WarmingUp,
+        None => Unavailable,
         Some(r) if r < 0. => Violated(r),
         Some(r) => Satisfied(r),
     }
@@ -785,13 +948,12 @@ struct PolicyEngine {
     machine: Machine,
 }
 impl PolicyEngine {
-    fn step(&mut self, f: SampleFrame) -> StepReport {
-        let t = f.t;
-        self.machine = std::mem::take(&mut self.machine).feed(f, 3);
+    fn evaluate(&mut self, t: Timestamp) -> Result<StepReport, InputError> {
+        self.machine.evaluate(t, 3)?;
         let (phase, c) = self.machine.view();
         let mut checks = BTreeMap::new();
         for (id, rule) in sessions(phase) {
-            let value = if c.pending.is_some() {
+            let value = if c.waiting || c.pending.is_some() {
                 Paused
             } else {
                 assess(&rule, &c.history, t, c.entered.unwrap())
@@ -805,50 +967,13 @@ impl PolicyEngine {
                 (value, rule_activity(&rule, value, phase, &c.history, t)),
             );
         }
-        StepReport {
+        Ok(StepReport {
+            waiting: c.waiting,
             phase,
             pending: c.pending,
             handoff: c.handoff.clone(),
             checks,
-        }
-    }
-}
-fn main() {
-    let mut engine = PolicyEngine::default();
-    for (t, a, r, g) in [
-        (0, 0., 0., 20.),
-        (6, 0., 0., 25.),
-        (10, 120., 1200., 135.),
-        (11, 220., 1400., 150.),
-        (13, 500., 1500., 170.),
-        (21, 4000., 1200., 210.),
-        (22, 4500., 1200., 265.),
-        (23, 10200., 1000., 270.),
-        (26, 12000., 1000., 300.),
-        (30, 30000., 0., 420.),
-        (33, 30000., 0., 420.),
-        (40, 20000., -1200., 350.),
-        (43, 17000., -1200., 310.),
-        (50, 8000., -700., 200.),
-        (53, 6000., -700., 190.),
-        (60, 1100., 600., 150.),
-        (63, 1400., 1000., 165.),
-        (70, 1800., -700., 150.),
-        (73, 1200., -700., 140.),
-        (80, 0., 0., 20.),
-        (83, 0., 0., 15.),
-    ] {
-        let report = engine.step(frame(t, a, r, g));
-        println!("{t:>3}s {:?} pending {:?}", report.phase, report.pending);
-        if let Some(d) = report.handoff {
-            println!(
-                "SEAMLESS HANDOFF {:?} -> {:?} {:?} -{:?} +{:?} ({} standing)",
-                d.from, d.to, d.kind, d.retired, d.activated, d.always_on_standing
-            );
-        }
-        for (id, (v, activity)) in report.checks {
-            println!("  {id} {v:?} {activity:?}");
-        }
+        })
     }
 }
 #[test]
@@ -884,49 +1009,145 @@ fn shared_rule_survives() {
         ]
     );
 }
-#[test]
-fn departure_and_speed() {
-    let mut e = PolicyEngine::default();
-    e.step(frame(0, 0., 0., 20.));
-    assert_eq!(
-        e.step(frame(6, 0., 0., 25.)).checks["phase-taxi-speed"].0,
-        Satisfied(20.)
-    );
-    for f in [frame(10, 120., 1200., 135.), frame(11, 220., 1400., 150.)] {
-        assert_eq!(e.step(f).checks["phase-taxi-speed"].0, Paused);
+fn flight() -> Vec<Message> {
+    vec![
+        reading(Gps, 0, 20.),
+        reading(Altimeter, 0, 0.),
+        reading(Variometer, 0, 0.),
+        Evaluate(0),
+        reading(Gps, 6, 25.),
+        reading(Altimeter, 5, 0.),
+        reading(Variometer, 6, 0.),
+        Evaluate(6),
+        reading(Variometer, 10, 1200.),
+        reading(Altimeter, 10, 120.),
+        reading(Gps, 10, 135.),
+        Evaluate(10),
+        reading(Gps, 11, 150.),
+        Evaluate(11),
+        Evaluate(13),
+        reading(Altimeter, 18, 4000.),
+        reading(Variometer, 17, 1200.),
+        reading(Gps, 20, 210.),
+        Evaluate(21),
+        reading(Gps, 22, 265.),
+        Evaluate(22),
+        reading(Altimeter, 23, 10200.),
+        reading(Variometer, 23, 1000.),
+        Evaluate(23),
+        Evaluate(26),
+        reading(Gps, 29, 420.),
+        reading(Altimeter, 30, 30000.),
+        reading(Variometer, 30, 0.),
+        Evaluate(30),
+        Evaluate(33),
+        reading(Altimeter, 37, 25000.),
+        reading(Variometer, 37, -1200.),
+        reading(Gps, 36, 350.),
+        Evaluate(40),
+        reading(Altimeter, 44, 8000.),
+        reading(Gps, 44, 200.),
+        reading(Variometer, 43, -700.),
+        Evaluate(47),
+        reading(Variometer, 50, 600.),
+        reading(Altimeter, 49, 1100.),
+        reading(Gps, 50, 150.),
+        Evaluate(53),
+        reading(Variometer, 56, -700.),
+        reading(Altimeter, 57, 1200.),
+        reading(Gps, 56, 140.),
+        Evaluate(59),
+        reading(Altimeter, 62, 0.),
+        reading(Gps, 62, 20.),
+        Evaluate(65),
+    ]
+}
+fn main() -> Result<(), InputError> {
+    let mut engine = PolicyEngine::default();
+    for msg in flight() {
+        if let Evaluate(t) = msg {
+            let report = engine.evaluate(t)?;
+            println!(
+                "{t:>3}s {:?} pending {:?} waiting {}",
+                report.phase, report.pending, report.waiting
+            );
+            if let Some(d) = report.handoff {
+                println!(
+                    "HANDOFF {:?} -> {:?} {:?} -{:?} +{:?} ({} standing)",
+                    d.from, d.to, d.kind, d.retired, d.activated, d.always_on_standing
+                );
+            }
+            for (id, (v, activity)) in report.checks {
+                println!("  {id} {v:?} {activity:?}");
+            }
+        } else if let Observe(src, s) = msg {
+            engine.machine.observe(src, s)?;
+        }
     }
-    let r = e.step(frame(13, 500., 1500., 170.));
-    assert_eq!(r.checks["phase-dep-speed-cap"].0, WarmingUp);
-    assert_eq!(
-        r.checks["phase-climb-positive-rate"],
-        (Satisfied(1300.), Live)
-    );
-    let r = e.step(frame(21, 4000., 1200., 210.));
-    assert_eq!(r.checks["phase-dep-speed-cap"].0, Satisfied(40.));
-    assert_eq!(r.checks["phase-dep-climb-rate"].0, Satisfied(1000.));
-    let r = e.step(frame(22, 4500., 1200., 265.));
-    for id in ["terminal-speed-cap", "phase-dep-speed-cap"] {
-        assert_eq!(r.checks[id], (Violated(-15.), Live));
-    }
+    Ok(())
 }
 #[test]
-fn approach_and_jump() {
+fn complete_flight() -> Result<(), InputError> {
+    let mut engine = PolicyEngine::default();
+    let mut changes = vec![];
+    for msg in flight() {
+        match msg {
+            Observe(src, s) => engine.machine.observe(src, s)?,
+            Evaluate(t) => {
+                let r = engine.evaluate(t)?;
+                if let Some(d) = r.handoff {
+                    changes.push((t, d.to, d.kind));
+                }
+                match t {
+                    6 => assert_eq!(r.checks["phase-taxi-speed"].0, Satisfied(20.)),
+                    10 | 11 => assert_eq!(r.checks["phase-taxi-speed"].0, Paused),
+                    13 => assert_eq!(r.checks["phase-dep-speed-cap"].0, WarmingUp),
+                    21 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Satisfied(40.)),
+                    22 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Violated(-15.)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_eq!(
+        changes,
+        [
+            (13, DepartureClimb, Nominal),
+            (26, EnrouteClimb, Nominal),
+            (33, Cruise, Nominal),
+            (40, EnrouteDescent, Nominal),
+            (47, TerminalApproach, Nominal),
+            (53, DepartureClimb, GoAround),
+            (59, TerminalApproach, Nominal),
+            (65, Surface, Nominal)
+        ]
+    );
+    Ok(())
+}
+#[test]
+fn stale_gap_and_unexpected_jump() -> Result<(), InputError> {
     let mut e = PolicyEngine::default();
-    e.step(frame(0, 1500., -700., 235.));
-    let r = e.step(frame(8, 1200., -700., 235.));
-    assert_eq!(r.checks["phase-terminal-speed-cap"].0, Satisfied(15.));
-    assert_eq!(r.checks["phase-approach-speed-envelope"].0, Violated(-15.));
-    e.step(frame(9, 1100., 600., 150.));
-    let r = e.step(frame(12, 1400., 1000., 165.));
-    assert_eq!(r.handoff.unwrap().kind, GoAround);
-    assert_eq!(r.checks["phase-dep-climb-rate"].0, WarmingUp);
-    let mut e = PolicyEngine::default();
-    e.step(frame(0, 0., 0., 15.));
-    e.step(frame(5, 32000., 0., 440.));
-    let d = e.step(frame(8, 32000., 0., 440.)).handoff.unwrap();
-    assert_eq!(d.kind, AnomalousJump);
-    assert_eq!(d.retired, ["phase-taxi-speed"]);
-    assert_eq!(d.activated, ["phase-cruise-level-hold"]);
+    for (src, value) in [(Gps, 20.), (Altimeter, 0.)] {
+        e.machine.observe(src, Sample { at: 0, value })?;
+    }
+    e.evaluate(0)?;
+    let stale = e.evaluate(12)?;
+    assert!(stale.waiting);
+    assert_eq!(stale.checks["vertical-rate-envelope"].0, Unavailable);
+    e.machine.observe(
+        Altimeter,
+        Sample {
+            at: 13,
+            value: 32000.,
+        },
+    )?;
+    e.machine
+        .observe(Variometer, Sample { at: 13, value: 0. })?;
+    assert_eq!(e.evaluate(15)?.phase, Surface);
+    let r = e.evaluate(16)?;
+    assert_eq!(r.handoff.unwrap().kind, AnomalousJump);
+    assert_eq!(r.phase, Cruise);
+    Ok(())
 }
 ```
 

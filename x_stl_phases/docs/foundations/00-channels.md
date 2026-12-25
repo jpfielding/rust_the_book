@@ -6,7 +6,7 @@
 
 **Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Create the file in step 1.
 
-At second 3 the vehicle reports a distance of 2. Is that two meters, two seconds, or a speed? A **channel** names the quantity being observed. The number belongs in a later step. Start by making the channel names impossible to misspell in compiled code.
+At second 3 the rangefinder reports a distance of 2. Is that two meters, two seconds, or a speed? A **channel** names the quantity being observed. The number belongs in a later step. Start by making the channel names impossible to misspell in compiled code.
 
 ## 1. Set up the practice binary
 

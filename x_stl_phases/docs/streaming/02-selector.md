@@ -1,199 +1,224 @@
-# Streaming 02 — Switch rules with one signal
+# Streaming 02 — Select a phase with one signal
 
-← [01 · Keep the last three frames](01-history.md) · [Chapters](README.md) · [03 · Give each phase its own guard](03-guards.md) →
+← [01 · Bound each signal independently](01-history.md) · [Chapters](README.md) · [03 · Give each phase its own guard](03-guards.md) →
 
-**What you'll have at the end** — A mode change that runs Camera on tick 3.
+**Goal** — Run the selected phase’s rule on the same decision that enters it.
 
-**Before you start** — Continue from [01 · Keep the last three frames](01-history.md).
+Work in `x_stl_phases/src/bin/streaming.rs`. Keep the earlier tests and apply the edits below.
 
-**Where your code goes** — `x_stl_phases/src/bin/streaming.rs`. Add the pipeline types and their methods below `History`. Run commands from the workspace root.
+## 1. Define the driver's contract
 
-## 1. Follow one call to `step`
+Keep both earlier chapters. `Driver` is a function pointer. Every driver borrows the same history shape, receives a copy of the current visit and decides once at the deadline. Start in Idle at second 0. A selector reads only `mode`, fresh through age 3. Change to any different reported phase with reason `"mode"`, stay on a repeat and wait when evidence is stale or missing. A repeated mode keeps the original entry time.
 
-A **phase** is the current state of a finite-state automaton (FSA). A **visit** begins when you enter that state and ends when you leave. Returning to Inspecting starts a new visit even if the ring still contains samples from the previous one.
+## 2. Dispatch one active rule
 
-Build one synchronous operation called `step`. Give it one frame and get back one report or an input error. A loop over the [trace](00-frames.md#2-fill-in-the-trace) is your first data source. Keep the loop ignorant of the transition rules so you can swap in a live feed later.
+Write `check` to apply its predicate only to Fresh evidence. Missing and stale evidence produce Unknown. Match on the active phase in `base_rule` and return its exact name and verdict.
 
-| Stage | What you write | What passes forward |
-|---|---|---|
-| Ingest | Validate the tick before mutating anything. Append once to the bounded history. | A view ending at the current frame |
-| Decide | Ask the selected driver for a decision using the visit at the start of the tick. | Stay, Warming, or a destination with a reason |
-| Switch | Apply at most one change. Update the entry tick only when the phase changes. | The visit that owns this tick's checks |
-| Evaluate | Select that phase's rules and read only the history each rule needs. | Active verdicts |
-| Report | Capture the old and new phase, entry tick, reason and verdicts. | An owned result you can print or test |
+| Phase | Rule | Predicate | Maximum age |
+|---|---|---|---:|
+| Idle | Parked | Speed equals 0 | 1 s |
+| Transit | Progress | Distance below 10 m | RANGE_AGE (2 s) |
+| Inspecting | Camera | Camera is ready | 2 s |
 
-The pipeline owns the ring, driver and current visit. Keep the rule definitions fixed. Switching phases can be as simple as choosing a different set of rules with a `match`. Let the decision borrow end before updating the visit.
+## 3. Connect the pipeline
 
-## 2. Choose the active rule
+Create `Pipeline::new` with a driver, a visit and empty history. In `handle`, accept an observation and return `Ok(None)`. For a timer, close the deadline with `?` before changing the visit. Remember the source phase, call `(self.driver)` once, then commit a Change. Put the destination’s `base_rule` in a one-element vector. A Wait keeps the old phase and its rule active. Return an owned report with the source, decision and resulting visit. A rejected deadline must leave the visit untouched.
 
-Implement Selector first. Store the phase and the tick of entry. Append a valid frame, select the phase, record any change, then evaluate only the selected phase's rules, including the current tick. Begin with just the instantaneous rule in each row.
+## Write the code
 
-| Active phase | Rule | Signal read |
-|---|---|---|
-| Idle | Parked when speed equals 0 | speed |
-| Transit | Progress when distance is strictly less than 10 | distance |
-| Inspecting | Camera available when ready equals 1 | camera ready |
-
-Return a report with tick, previous phase, active phase, entry tick, transition reason if any, and the rule IDs and outcomes actually evaluated. Inactive rules produce no verdict. In milestone 5 you’ll count calls at the point each rule runs so discarded results can’t disguise extra work.
-
-## 3. Wire one frame through the pipeline
+Add the following items at file scope, replacing the items identified above. Fill each `todo!()` yourself.
 
 ```rust
+// 02 — One mode signal and a shared pipeline
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Visit { phase: Phase, entered: usize }
+struct Visit {
+    phase: Phase,
+    entered: u64,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Driver { Selector }
+enum Decision {
+    Wait,
+    Stay,
+    Change(Phase, &'static str),
+}
+use Decision::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Decision { Stay, Warming, Change(Phase, &'static str) }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict { Pass, Fail, Warming }
+enum Verdict {
+    Pass,
+    Fail,
+    Unknown,
+    Warming,
+}
+use Verdict::*;
+type Rule = (&'static str, Verdict);
 #[derive(Debug, PartialEq, Eq)]
 struct Report {
-    tick: usize,
+    at: u64,
     before: Phase,
     visit: Visit,
     decision: Decision,
-    rules: Vec<(&'static str, Verdict)>,
+    rules: Vec<Rule>,
+}
+type Driver = fn(&History, Visit, u64) -> Decision;
+fn selector(h: &History, visit: Visit, t: u64) -> Decision {
+    todo!()
+}
+fn check<T>(reading: Reading<T>, ok: impl FnOnce(T) -> bool) -> Verdict {
+    todo!()
+}
+fn base_rule(h: &History, phase: Phase, t: u64) -> Rule {
+    todo!()
 }
 
-struct Pipeline { history: History, driver: Driver, visit: Visit }
-
+struct Pipeline {
+    h: History,
+    visit: Visit,
+    driver: Driver,
+}
 impl Pipeline {
-    fn new(driver: Driver) -> Result<Self, Error> { todo!() }
-    fn decide(&self) -> Decision { todo!() }
-    fn evaluate(&self) -> Vec<(&'static str, Verdict)> { todo!() }
-    fn step(&mut self, frame: Frame) -> Result<Report, Error> { todo!() }
+    fn new(driver: Driver) -> Self {
+        todo!()
+    }
+    fn handle(&mut self, m: Message) -> Result<Option<Report>, InputError> {
+        todo!()
+    }
 }
+```
 
+## Check your work
+
+Add these checks at file scope.
+
+```rust
 #[test]
-fn selector_switches_before_evaluation() -> Result<(), Error> {
-    let mut p = Pipeline::new(Driver::Selector)?;
-    let mut reports = Vec::new();
-    for f in trace() { reports.push(p.step(f)?); }
-    assert_eq!(reports[3].before, Phase::Transit);
-    assert_eq!(reports[3].visit, Visit { phase: Phase::Inspecting, entered: 3 });
-    assert_eq!(reports[3].rules.first(), Some(&("Camera", Verdict::Pass)));
-    assert_eq!(reports[6].visit.entered, 3);
+fn mode_uses_current_evidence() -> Result<(), InputError> {
+    let mut p = Pipeline::new(selector);
+    assert_eq!(p.handle(Observe(1, Mode(Inspecting)))?, None);
+    assert_eq!(p.handle(Evaluate(0))?.unwrap().decision, Wait);
+    let r = p.handle(Evaluate(1))?.unwrap();
+    assert_eq!(r.decision, Change(Inspecting, "mode"));
+    assert_eq!(r.rules[0], ("Camera", Unknown));
+    assert_eq!(p.handle(Evaluate(2))?.unwrap().visit.entered, 1);
+    assert_eq!(p.handle(Evaluate(5))?.unwrap().decision, Wait);
+    assert_eq!(p.visit.entered, 1);
     Ok(())
 }
 ```
 
-1. Construct an Idle visit at tick 0 and a three-frame history. Keep the driver on the pipeline.
-2. Write `decide`. Match on the driver and compare the newest frame's mode with the current phase. Use `Stay` for equality and `Change` with reason `"mode"` otherwise.
-3. Write `evaluate`. Match the active phase and return a single named verdict using the table above. Keep Camera first when you add more rules. Both helpers run only after a successful push, so document that invariant when unwrapping `frames.back()`.
-4. Write `step` last. Copy the tick and previous phase before moving the frame into `push`. Propagate errors with `?`. Save the owned decision, update the visit only on `Change`, then evaluate and assemble the report.
-5. Run the selector test. If the compiler reports a moved frame, identify the last use of `frame` and move that read earlier. You can do this without cloning the frame.
+From the workspace root, run `cargo test -p x_stl_phases --bin streaming`. Expect 4 passing tests.
 
-## 4. Predict the first four reports
+<details><summary>Hint · Where to look</summary>
 
-Stop at tick 3. The selector should produce this sequence even with a one-frame ring.
-
-| Tick | Before → after | Entry tick | Only rule run |
-|---|---|---|---|
-| 0 | Idle → Idle | 0 | Parked passes |
-| 1 | Idle → Transit | 1 | Progress passes |
-| 2 | Transit → Transit | 1 | Progress passes |
-| 3 | Transit → Inspecting | 3 | Camera passes |
-
-**Test** — At tick 3 only Camera runs. At tick 6 the entry tick is still 3. At tick 7 only Parked runs. Change tick 1's mode to Inspecting in a separate test. Camera should fail immediately despite the direct jump.
-
-**Think** — Can the rule evaluator tell which mechanism selected its phase? Should it need to?
-
-## Check your work
-
-```sh
-cargo test -p x_stl_phases --bin streaming selector_switches_before_evaluation
-```
-
-Camera runs on entry at tick 3. Repeating Inspecting keeps that entry tick through tick 6.
-
-## Compare your work
-
-<details><summary>Hint 1 · Nudge</summary>
-
-Keep the decision about where to go separate from the work of entering a phase.
-
-</details>
-<details><summary>Hint 2 · APIs</summary>
-
-Use an exhaustive `match` on a phase enum. Try deriving `Copy`, `PartialEq` and `Debug` for small identifiers.
-
-</details>
-<details><summary>Hint 3 · Shape</summary>
-
-A Visit holds a Phase and an entry tick. A Report owns its results so the next push can evict a frame without invalidating earlier reports.
+Use `if let Change(phase, _) = decision` before building the rule vector.
 
 </details>
 
-<details><summary>Solution · Apply one decision, then evaluate</summary>
+<details><summary>Solution · Select a phase with one signal</summary>
 
-Replace the entire `impl Pipeline` and add the free function `verdict`. Keep the types and test above. Saving `before` and `tick` frees us to move the frame into the ring. The owned decision ends our borrow before we change the visit.
+A single owner commits the visit after the driver has finished borrowing history.
 
 ```rust
-fn verdict(ok: bool) -> Verdict {
-    if ok { Verdict::Pass } else { Verdict::Fail }
+// 02 — One mode signal and a shared pipeline
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Visit {
+    phase: Phase,
+    entered: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Wait,
+    Stay,
+    Change(Phase, &'static str),
+}
+use Decision::*;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Pass,
+    Fail,
+    Unknown,
+    Warming,
+}
+use Verdict::*;
+type Rule = (&'static str, Verdict);
+#[derive(Debug, PartialEq, Eq)]
+struct Report {
+    at: u64,
+    before: Phase,
+    visit: Visit,
+    decision: Decision,
+    rules: Vec<Rule>,
+}
+type Driver = fn(&History, Visit, u64) -> Decision;
+fn selector(h: &History, visit: Visit, t: u64) -> Decision {
+    match h.mode.at(t, 3) {
+        Fresh(s) if s.value != visit.phase => Change(s.value, "mode"),
+        Fresh(_) => Stay,
+        _ => Wait,
+    }
+}
+fn check<T>(reading: Reading<T>, ok: impl FnOnce(T) -> bool) -> Verdict {
+    match reading {
+        Fresh(s) => {
+            if ok(s.value) {
+                Pass
+            } else {
+                Fail
+            }
+        }
+        _ => Unknown,
+    }
+}
+fn base_rule(h: &History, phase: Phase, t: u64) -> Rule {
+    match phase {
+        Idle => ("Parked", check(h.speed.at(t, 1), |speed| speed == 0)),
+        Transit => ("Progress", check(h.distance.at(t, RANGE_AGE), |d| d < 10)),
+        Inspecting => ("Camera", check(h.camera.at(t, 2), |ready| ready)),
+    }
+}
+
+struct Pipeline {
+    h: History,
+    visit: Visit,
+    driver: Driver,
 }
 impl Pipeline {
-    fn new(driver: Driver) -> Result<Self, Error> {
-        Ok(Self {
-            history: History::new(3)?,
-            driver,
+    fn new(driver: Driver) -> Self {
+        Self {
+            h: History::new(),
             visit: Visit {
-                phase: Phase::Idle,
+                phase: Idle,
                 entered: 0,
             },
-        })
-    }
-
-    fn decide(&self) -> Decision {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.driver {
-            Driver::Selector if f.mode != self.visit.phase => Decision::Change(f.mode, "mode"),
-            Driver::Selector => Decision::Stay,
+            driver,
         }
     }
-
-    fn evaluate(&self) -> Vec<(&'static str, Verdict)> {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.visit.phase {
-            Phase::Idle => vec![("Parked", verdict(f.speed == 0))],
-            Phase::Transit => vec![("Progress", verdict(f.distance < 10))],
-            Phase::Inspecting => vec![("Camera", verdict(f.camera_ready))],
+    fn handle(&mut self, m: Message) -> Result<Option<Report>, InputError> {
+        match m {
+            Observe(at, event) => {
+                self.h.accept(at, event)?;
+                Ok(None)
+            }
+            Evaluate(t) => {
+                self.h.close(t)?;
+                let before = self.visit.phase;
+                let decision = (self.driver)(&self.h, self.visit, t);
+                if let Change(phase, _) = decision {
+                    self.visit = Visit { phase, entered: t };
+                }
+                let rules = vec![base_rule(&self.h, self.visit.phase, t)];
+                Ok(Some(Report {
+                    at: t,
+                    before,
+                    visit: self.visit,
+                    decision,
+                    rules,
+                }))
+            }
         }
-    }
-
-    fn step(&mut self, frame: Frame) -> Result<Report, Error> {
-        let tick = frame.tick;
-        let before = self.visit.phase;
-        self.history.push(frame)?;
-        let decision = self.decide();
-        if let Decision::Change(phase, _) = decision {
-            self.visit = Visit {
-                phase,
-                entered: tick,
-            };
-        }
-        Ok(Report {
-            tick,
-            before,
-            visit: self.visit,
-            decision,
-            rules: self.evaluate(),
-        })
     }
 }
 ```
 
 </details>
 
----
-
-← [01 · Keep the last three frames](01-history.md) · [Chapters](README.md) · [03 · Give each phase its own guard](03-guards.md) →
+← [01 · Bound each signal independently](01-history.md) · [Chapters](README.md) · [03 · Give each phase its own guard](03-guards.md) →

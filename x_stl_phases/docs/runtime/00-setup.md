@@ -1,45 +1,123 @@
-# Runtime enum 00 — Set up the aircraft replay
+# Runtime enum 00 — Bind three independent producers
 
-[All approaches](../README.md) · [Chapters](README.md) · [01 · Read a signal between samples](01-signals.md) →
+[All tracks](../README.md) · [Chapters](README.md) · [01 · Keep and query separate histories](01-signals.md) →
 
-**What you'll have at the end** — A separate practice binary and a passing smoke test.
+**What you'll have at the end** — Separate incoming telemetry from requests to evaluate.
 
-**Before you start** — Start here. You only need the Rust toolchain and this workspace.
+**Before you start** — Start here.
 
-**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Create this file if needed. Keep your other binaries intact. Run commands from the workspace root.
+**Where your code goes** — `x_stl_phases/src/bin/runtime.rs`. Create this file if needed. Keep an empty `fn main() {}` until chapter 05.
 
-## 1. Trace one departure
+## 1. Give every producer a binding
 
-At second 0 the aircraft is taxiing at 15 knots. At second 5 it is 120 feet up, climbing at 900 feet per minute and moving at 135 knots. Which sample should start the departure rules?
+Use one monitor per aircraft. The input adapter has already normalized timestamps to elapsed whole seconds and values to the units below. Messages may arrive out of order **across** channels. Their timestamps must increase within each channel.
 
-Chapter 02 will switch immediately. Chapter 03 will make the same decision wait for three seconds of evidence. Chapter 05 will use the confirmed entry time to decide how much history the new rules may read.
+| Producer | Name used by formulas | Units |
+|---|---|---|
+| Altimeter | `alt_baro` | feet |
+| Variometer | `baro_rate` | feet per minute |
+| GPS | `gs` | knots |
 
-## 2. Give this approach its own binary
+## 2. Separate observations from decisions
 
-Create `src/bin/runtime.rs` inside the crate. If it already contains an empty `main`, add only the test. Otherwise type both items.
+A reading carries exactly one sample. A timer carries only a timestamp. For example, a vertical-rate observation stamped 5 can arrive before an altitude observation stamped 4. Neither one asks for a phase change.
 
 ```rust
-fn main() {}
-
-#[test]
-fn replay_setup() {
-    assert_eq!(std::time::Duration::from_secs(3).as_millis(), 3000);
+type Name = &'static str;
+type Timestamp = u64;
+#[derive(Debug, Clone, Copy)]
+enum Source { Altimeter, Variometer, Gps }
+use Source::*;
+impl Source {
+    fn channel(self) -> Name { todo!() }
 }
+#[derive(Debug, Clone, Copy)]
+struct Sample { at: Timestamp, value: f64 }
+#[derive(Debug, Clone, Copy)]
+enum Message { Observe(Source, Sample), Evaluate(Timestamp) }
+use Message::*;
+fn reading(source: Source, at: Timestamp, value: f64) -> Message { todo!() }
 ```
+
+## 3. Try a message sequence
+
+Implement the binding with an exhaustive match. Have `reading` construct `Observe`. Write a three-item array with `reading(Variometer, 5, 900.)`, `reading(Altimeter, 4, 120.)` and `Evaluate(5)`. The third item is the only decision. Chapter 02 will use this exact ordering.
 
 ## Check your work
 
-```sh
-cargo test -p x_stl_phases --bin runtime replay_setup
+Add the tests below at file scope. Keep one copy of each test. Run these commands from the workspace root.
+
+```rust
+#[test]
+fn source_binding() {
+    assert_eq!(Altimeter.channel(), "alt_baro");
+    assert_eq!(Variometer.channel(), "baro_rate");
+    assert_eq!(Gps.channel(), "gs");
+}
 ```
 
-One test passes. If Cargo cannot find the target, check that the file is inside the crate’s `src/bin/` directory.
+```sh
+cargo test -p x_stl_phases --bin runtime
+```
 
+Each producer maps to exactly one channel.
 
-## 3. Know which program you’re running
+<details><summary>Hint · What to check first</summary>
 
-Use `--bin runtime` for your work and `--example runtime` for the finished [reference implementation](../../examples/runtime.rs). Both use the standard library. Keep the [flight reference](reference.md) nearby. You’ll need the guard table in chapter 02 and the policy tables in chapter 04.
+The source chooses the channel. Keep derived phase IDs out of the producer enum.
+
+</details>
+
+<details><summary>Solution · Bind three independent producers</summary>
+
+Keep the empty main alongside these items. The block includes this chapter’s tests and replaces its partial snippets.
+
+```rust
+// 00 — One aircraft, three producers
+use std::collections::{BTreeMap, VecDeque};
+type Name = &'static str;
+type Timestamp = u64;
+
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Altimeter,
+    Variometer,
+    Gps,
+}
+use Source::*;
+impl Source {
+    fn channel(self) -> Name {
+        match self {
+            Altimeter => "alt_baro",
+            Variometer => "baro_rate",
+            Gps => "gs",
+        }
+    }
+}
+#[derive(Debug, Clone, Copy)]
+struct Sample {
+    at: Timestamp,
+    value: f64,
+}
+#[derive(Debug, Clone, Copy)]
+enum Message {
+    Observe(Source, Sample),
+    Evaluate(Timestamp),
+}
+use Message::*;
+fn reading(source: Source, at: Timestamp, value: f64) -> Message {
+    Observe(source, Sample { at, value })
+}
+#[test]
+fn source_binding() {
+    assert_eq!(Altimeter.channel(), "alt_baro");
+    assert_eq!(Variometer.channel(), "baro_rate");
+    assert_eq!(Gps.channel(), "gs");
+}
+```
+
+</details>
 
 ---
 
-[All approaches](../README.md) · [Chapters](README.md) · [01 · Read a signal between samples](01-signals.md) →
+[All tracks](../README.md) · [Chapters](README.md) · [01 · Keep and query separate histories](01-signals.md) →

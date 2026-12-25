@@ -1,106 +1,103 @@
-# Typestate 03 — Wait for sustained evidence
+# Typestate 03 — Confirm a change on a timer
 
-← [02 · Encode legal edges with types](02-transitions.md) · [Chapters](README.md) · [04 · Choose the active policies](04-policies.md) →
+← [02 · Require proof for each legal transition](02-transitions.md) · [Chapters](README.md) · [04 · Choose policies for the visit](04-policies.md) →
 
-**What you'll have at the end** — A three-second hold that rejects a one-tick glitch.
+**What you'll have at the end** — Reject a glitch and confirm takeoff without a new message from a sensor.
 
-**Before you start** — Continue from [02 · Encode legal edges with types](02-transitions.md).
+**Before you start** — Continue from [02 · Require proof for each legal transition](02-transitions.md).
 
-**Where your code goes** — `x_stl_phases/src/bin/typestate.rs`. Replace the body of `Core::evidence`. Keep the dispatcher. Run commands from the workspace root.
+**Where your code goes** — `x_stl_phases/src/bin/typestate.rs`. Replace only `Core::evidence` and add the new test.
 
-## 1. Reproduce a false departure
+## 1. Identify the single method to change
 
-Replay a taxi sample at second 0, a climbing sample at 10 and another taxi sample at 11. With hold zero you see two unwanted transitions. Keep that input and change the hold to three.
-
-## 2. Change the evidence calculation
-
-In `Core::evidence`, read the latest timestamp. For first acquisition evaluate the current guard immediately. Otherwise wrap it in `past(hold, guard)` and call `eval_at` with the current entry timestamp as the epoch. Accept nonnegative margins only.
+Keep `observe`, `evaluate` and the transition graph unchanged. Replace the old instantaneous `Core::evidence`. A decision with hold zero should still pass the previous test.
 
 ```rust
-fn evidence(&self, target: FlightPhase, hold: u64) -> Option<f64> {
-    todo!()
+impl Core {
+    fn evidence(&self, target: FlightPhase, hold: u64) -> Option<f64> { todo!() }
 }
 ```
 
-## 3. Track a pending candidate
+## 2. Check the entire visit window
 
-When evidence is absent, keep the current phase and expose the candidate in `pending`. Clear pending on the next ingest before deciding again. Confirm that a climb beginning at 20 enters at 23. A new climb guard at 24 cannot use the old visit to qualify at 26.
+Use `self.now()` as the endpoint. Acquire an initial phase immediately. On later changes wrap the target guard in `past(hold, guard)` and use `entered` as the earliest allowed time. Require a nonnegative result. The timer must never borrow evidence from the preceding visit.
 
-## 4. Add a regression test
+## 3. Predict the timer-only change
 
-Place this test at file scope. The folded solution includes it too. Keep one copy of each definition if you use the solution.
+| Deadline | Evidence | Expected behavior |
+|---|---|---|
+| 0 | Altitude and speed indicate taxi | Acquire Surface |
+| 1 | Brief climb | Pending departure |
+| 2 | Back on surface | Clear pending |
+| 5 | Speed and climb rate at 5, altitude at 4 | Pending departure |
+| 7 | Window still includes rate zero at 4 | Stay on Surface |
+| 8 | All readings cover seconds 5 through 8 | Enter DepartureClimb |
+| 19 | Instrument readings expired | Retain the last visit and mark waiting |
+
+No observation arrives after second 5. A monitor that only runs when a producer sends data would miss the transition. The exercise schedules the deadlines explicitly.
+
+## Check your work
+
+Add the tests below at file scope. Keep one copy of each test. Run these commands from the workspace root.
 
 ```rust
 #[test]
-fn glitch_then_liftoff() {
+fn timer_confirms_departure() -> Result<(), InputError> {
     let mut m = Machine::default();
-    for (t, a, r, g) in [
-        (0, 0., 0., 20.),
-        (10, 80., 600., 120.),
-        (11, 0., 0., 22.),
-        (20, 120., 1200., 135.),
-        (21, 220., 1400., 150.),
-        (23, 500., 1500., 170.),
-        (24, 10200., 1000., 260.),
-        (26, 10500., 1000., 260.),
-        (27, 10700., 1000., 260.),
+    for msg in [
+        reading(Gps, 0, 20.),
+        reading(Altimeter, 0, 0.),
+        Evaluate(0),
+        reading(Variometer, 1, 700.),
+        reading(Altimeter, 1, 100.),
+        Evaluate(1),
+        reading(Variometer, 2, 0.),
+        reading(Altimeter, 2, 0.),
+        Evaluate(2),
+        reading(Gps, 5, 135.),
+        reading(Altimeter, 4, 120.),
+        reading(Variometer, 5, 1200.),
+        Evaluate(5),
+        Evaluate(7),
+        Evaluate(8),
+        Evaluate(19),
     ] {
-        m = m.feed(frame(t, a, r, g), 3);
-        let (p, c) = m.view();
-        assert_eq!(
-            p,
-            match t {
-                0..=21 => Surface,
-                23..=26 => DepartureClimb,
-                _ => EnrouteClimb,
+        match msg {
+            Observe(src, s) => m.observe(src, s)?,
+            Evaluate(t) => {
+                m.evaluate(t, 3)?;
+                let (p, c) = m.view();
+                assert_eq!(p, if t < 8 { Surface } else { DepartureClimb });
+                assert_eq!(c.pending.is_some(), matches!(t, 1 | 5 | 7));
+                assert_eq!(c.waiting, t == 19);
             }
-        );
-        assert_eq!(c.pending.is_some(), matches!(t, 10 | 20 | 21 | 24 | 26));
+        }
     }
-    let (_, c) = m.view();
-    assert_eq!(c.transitions[0].4, 90.);
-    assert_eq!(c.transitions[1].4, 200.);
+    assert_eq!(m.view().1.transitions.len(), 1);
+    Ok(())
 }
 ```
-
-## Check your work
 
 ```sh
 cargo test -p x_stl_phases --bin typestate
 ```
 
-The glitch leaves no transition. The two confirmed margins are 90 and 200.
+The single confirmed edge occurs at 8. At 19 the phase is still DepartureClimb and the monitor is waiting.
 
-## Compare your work
+<details><summary>Hint · What to check first</summary>
 
-<details><summary>Hint 1 · Reasoning</summary>
-
-The first valid observation has no earlier visit to check.
+Use the decision timestamp even when every queue ends earlier. Keep the three-second guard independent of poll count.
 
 </details>
 
-<details><summary>Hint 2 · Rust APIs</summary>
+<details><summary>Solution · Confirm a change on a timer</summary>
 
-Use `Option::filter` to keep the margin only when it reaches zero.
-
-</details>
-
-<details><summary>Hint 3 · Design</summary>
-
-Keep `evidence` read-only. The caller decides whether to enter or mark the phase pending.
-
-</details>
-
-<details><summary>Solution · Require sustained evidence</summary>
-
-Remove the final `impl Core` block from chapter 02 (the one defining only `evidence`). Append this replacement and test. Leave the earlier `ingest`, `enter` and `stamp` methods in place.
-
-The current visit bounds the lookback. A zero hold still supports the earlier instantaneous test. With a three-second hold, the sample at second 20 first qualifies at second 23. The next visit starts its own clock there.
+Replace the final `impl Core` from chapter 02. Keep the earlier block with `candidate`, `enter` and `stamp`. The block includes this chapter’s tests and replaces its partial snippets.
 
 ```rust
 impl Core {
     fn evidence(&self, target: FlightPhase, hold: u64) -> Option<f64> {
-        let t = self.history.0.back()?.t;
+        let t = self.now();
         let guard = phase_guard(target);
         let Some(epoch) = self.entered else {
             return eval_at(&guard, &self.history, t, t);
@@ -109,34 +106,39 @@ impl Core {
     }
 }
 #[test]
-fn glitch_then_liftoff() {
+fn timer_confirms_departure() -> Result<(), InputError> {
     let mut m = Machine::default();
-    for (t, a, r, g) in [
-        (0, 0., 0., 20.),
-        (10, 80., 600., 120.),
-        (11, 0., 0., 22.),
-        (20, 120., 1200., 135.),
-        (21, 220., 1400., 150.),
-        (23, 500., 1500., 170.),
-        (24, 10200., 1000., 260.),
-        (26, 10500., 1000., 260.),
-        (27, 10700., 1000., 260.),
+    for msg in [
+        reading(Gps, 0, 20.),
+        reading(Altimeter, 0, 0.),
+        Evaluate(0),
+        reading(Variometer, 1, 700.),
+        reading(Altimeter, 1, 100.),
+        Evaluate(1),
+        reading(Variometer, 2, 0.),
+        reading(Altimeter, 2, 0.),
+        Evaluate(2),
+        reading(Gps, 5, 135.),
+        reading(Altimeter, 4, 120.),
+        reading(Variometer, 5, 1200.),
+        Evaluate(5),
+        Evaluate(7),
+        Evaluate(8),
+        Evaluate(19),
     ] {
-        m = m.feed(frame(t, a, r, g), 3);
-        let (p, c) = m.view();
-        assert_eq!(
-            p,
-            match t {
-                0..=21 => Surface,
-                23..=26 => DepartureClimb,
-                _ => EnrouteClimb,
+        match msg {
+            Observe(src, s) => m.observe(src, s)?,
+            Evaluate(t) => {
+                m.evaluate(t, 3)?;
+                let (p, c) = m.view();
+                assert_eq!(p, if t < 8 { Surface } else { DepartureClimb });
+                assert_eq!(c.pending.is_some(), matches!(t, 1 | 5 | 7));
+                assert_eq!(c.waiting, t == 19);
             }
-        );
-        assert_eq!(c.pending.is_some(), matches!(t, 10 | 20 | 21 | 24 | 26));
+        }
     }
-    let (_, c) = m.view();
-    assert_eq!(c.transitions[0].4, 90.);
-    assert_eq!(c.transitions[1].4, 200.);
+    assert_eq!(m.view().1.transitions.len(), 1);
+    Ok(())
 }
 ```
 
@@ -144,4 +146,4 @@ fn glitch_then_liftoff() {
 
 ---
 
-← [02 · Encode legal edges with types](02-transitions.md) · [Chapters](README.md) · [04 · Choose the active policies](04-policies.md) →
+← [02 · Require proof for each legal transition](02-transitions.md) · [Chapters](README.md) · [04 · Choose policies for the visit](04-policies.md) →

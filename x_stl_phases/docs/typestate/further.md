@@ -15,3 +15,11 @@
 2. Add a test for every directed pair. Compare the generated legal edges with `classify_transition`.
 3. Replace the ten-second retention floor with the maximum lookback computed from the formulas. Retain the sample at or immediately before the window boundary.
 4. Compare the output with the [runtime approach](../runtime/README.md). Explain which mistakes the compiler catches and which still require checking telemetry.
+
+
+## Exercise the coordinator
+
+1. Deliver the second-5 altitude before the second-6 GPS observation. Confirm that reports are unchanged when both precede the same deadline.
+2. Move that altitude update past the deadline. Assert `Late` and check the last committed phase.
+3. Remove GPS during cruise. Altitude and rate still identify Cruise. Check the speed policy separately when GPS expires.
+4. Give a second aircraft its own machine and interleave events. Verify that an observation from one cannot complete the other’s guard.

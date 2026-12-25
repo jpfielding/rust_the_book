@@ -1,79 +1,56 @@
-# Foundations 06 — Measure a rule over time
+# Foundations 06 — Combine evidence across signals
 
-← [05 · Look up a value between readings](05-lookup.md) · [Chapters](README.md) · [07 · Switch phases and replay the trip](07-phases.md) →
+← [05 · Read a signal as of a decision time](05-lookup.md) · [Chapters](README.md) · [07 · Orchestrate phase changes](07-phases.md) →
 
-**What you'll have at the end** — A signed speed margin for every frame, including an unknown first result.
+**What you'll have at the end** — Require a current range and two seconds of low speed for arrival.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Keep all previous code. Add this chapter’s items at file scope.
+**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Add the decision type and two free functions.
 
-The vehicle may enter inspection only after speed has stayed at or below 10 cm/s for two seconds. For a single reading the **robustness margin** is `10 − speed` in cm/s. Positive means spare margin, negative means a violation, and zero satisfies this inclusive cap.
+## 1. Specify what each input must prove
 
-For a past-time **Historically** rule, take the smallest margin on the closed interval from `now − 2` to `now`. With held values, the only places to check are the left endpoint and subsequent changes.
+**Arrival** requires distance ≤ 2 m at the decision time and speed ≤ 10 cm/s throughout the previous two seconds. The rangefinder only needs a fresh current value. The encoder needs coverage at three integer instants. Neither producer knows the other exists.
 
-| Now | Window | Speeds to consider | Worst margin |
-|---|---|---|---|
-| 3 | [1, 3] | 80, 30, 30 | −70 |
-| 5 | [3, 5] | 30, 5, 0 | −20 |
-| 6 | [4, 6] | 5, 0, 0 | +5 |
+## 2. Compute the worst speed margin
 
-At second 5 the current speed is zero. The earlier speed of 30 still prevents entry.
+Start at `t.checked_sub(LOOKBACK)?`. For each second through t, use `speed.at(second)`. Require fresh evidence at every point. Return `None` for incomplete coverage. Otherwise return the smallest signed `10 − speed` margin. Convert to `i64` before subtraction. A margin of zero passes. This exercise evaluates discrete seconds. Finer timestamps need a corresponding time model.
 
-## 1. Describe the predicate
+## 3. Combine the answers
 
-Create `SLOW` with channel Speed, limit 10 and duration 2. Pass `SLOW.seconds` into the history constructor. When you add more rules, allocate for the largest required lookback.
+Check distance first. A fresh reading above 2 already rules out arrival, so return `Stay` without reading speed. If distance is missing or stale, return `Wait`. For a fresh near reading, use the speed margin to choose `Switch`, `Stay` or `Wait`. Both Stay and Wait preserve the phase. Only Stay gives a definite negative answer.
 
-Type this outline once. Replace each `todo!()` as you work through the steps.
+At second 6, a speed of 5 observed at 4 is stale by itself. Add a zero at 5 and the three speed values become 5, 0, 0. The worst margin is +5. A range observation at 5 can authorize the decision at 6.
+
+## Write the code
+
+Add this outline at file scope and fill in each placeholder in the order described above.
 
 ```rust
-#[derive(Clone, Copy)]
-struct Cap {
-    channel: Channel,
-    limit: u32,
-    seconds: u64,
+// 06 — Coordinate a decision
+#[derive(Debug, PartialEq, Eq)]
+enum Decision {
+    Wait,
+    Stay,
+    Switch,
 }
-const SLOW: Cap = Cap {
-    channel: Speed,
-    limit: 10,
-    seconds: 2,
-};
-impl Cap {
-    fn margin(self, h: &History) -> Option<i64> { todo!() }
-}
+fn slow_margin(speed: &Signal, t: u64) -> Option<i64> { todo!() }
+fn arrival(trace: &Trace, t: u64) -> Decision { todo!() }
 ```
-
-## 2. Determine coverage
-
-Use `checked_sub` to find the start of a full window. Before two seconds have elapsed, report `None`. A lookup outside the retained window or before the first reading also gives `None`.
-
-## 3. Find the worst margin
-
-Convert both operands to `i64` before subtracting so a violation can be negative. Score the held value at the left endpoint first. Then score each later frame through now and keep the minimum. Propagate missing evidence with `?`. This straightforward version may scan the deque more than once.
 
 ## Check your work
 
-Add this test at file scope. Run the whole binary’s test suite from the workspace root.
+Add the following at file scope. Run the commands from the workspace root.
 
 ```rust
 #[test]
-fn the_left_edge_controls_the_margin() -> Result<(), OutOfOrder> {
-    let mut h = History::new(SLOW.seconds);
-    let mut margins = Vec::new();
-    for f in trip().0 {
-        h.push(f)?;
-        margins.push(SLOW.margin(&h));
-    }
-    assert_eq!(
-        margins,
-        [
-            None,
-            Some(-70),
-            Some(-70),
-            Some(-20),
-            Some(-20),
-            Some(5),
-            Some(-50)
-        ]
-    );
+fn evidence_must_cover_the_window() -> Result<(), OutOfOrder> {
+    let mut trace = Trace::new();
+    trace.ingest(event(Rangefinder, 5, 1))?;
+    trace.ingest(event(WheelEncoder, 4, 5))?;
+    assert_eq!(arrival(&trace, 6), Decision::Wait);
+    trace.ingest(event(WheelEncoder, 5, 0))?;
+    assert_eq!(slow_margin(&trace.speed, 6), Some(5));
+    assert_eq!(arrival(&trace, 6), Decision::Switch);
+    assert_eq!(arrival(&trace, 8), Decision::Wait);
     Ok(())
 }
 ```
@@ -82,41 +59,46 @@ fn the_left_edge_controls_the_margin() -> Result<(), OutOfOrder> {
 cargo test -p x_stl_phases --bin foundations
 ```
 
-The margin changes from −20 at second 5 to +5 at second 6. The final reading gives −50.
+Incomplete speed coverage yields Wait. With the added reading the same query has margin +5 and yields Switch.
 
-<details><summary>Hint · Why are there two different subtraction methods?</summary>
+<details><summary>Hint · What to watch for</summary>
 
-Retention can saturate at the start of time. A rule requires the full duration, so underflow during evaluation must yield `None`.
+Use a `let ... else` pattern to leave the loop immediately when a lookup is missing or stale.
 
 </details>
 
-<details><summary>Solution · Measure a rule over time</summary>
+<details><summary>Solution · Combine evidence across signals</summary>
 
-Keep the test above. Replace only this chapter’s implementation with the following code.
+Keep the tests above. Replace this chapter’s outline with the following implementation.
 
 ```rust
-// 06 — Temporal rules
-#[derive(Clone, Copy)]
-struct Cap {
-    channel: Channel,
-    limit: u32,
-    seconds: u64,
+// 06 — Coordinate a decision
+#[derive(Debug, PartialEq, Eq)]
+enum Decision {
+    Wait,
+    Stay,
+    Switch,
 }
-const SLOW: Cap = Cap {
-    channel: Speed,
-    limit: 10,
-    seconds: 2,
-};
-impl Cap {
-    fn margin(self, h: &History) -> Option<i64> {
-        let now = h.frames.back()?.at;
-        let lo = now.checked_sub(self.seconds)?;
-        let score = |t| Some(i64::from(self.limit) - i64::from(h.at(self.channel, t)?));
-        let mut worst = score(lo)?;
-        for f in h.frames.iter().filter(|f| f.at > lo) {
-            worst = worst.min(score(f.at)?);
-        }
-        Some(worst)
+fn slow_margin(speed: &Signal, t: u64) -> Option<i64> {
+    let start = t.checked_sub(LOOKBACK)?;
+    let mut worst = i64::MAX;
+    for second in start..=t {
+        let Reading::Fresh(sample) = speed.at(second) else {
+            return None;
+        };
+        worst = worst.min(10 - i64::from(sample.value));
+    }
+    Some(worst)
+}
+fn arrival(trace: &Trace, t: u64) -> Decision {
+    match trace.distance.at(t) {
+        Reading::Fresh(d) if d.value > 2 => Decision::Stay,
+        Reading::Fresh(_) => match slow_margin(&trace.speed, t) {
+            Some(m) if m >= 0 => Decision::Switch,
+            Some(_) => Decision::Stay,
+            None => Decision::Wait,
+        },
+        _ => Decision::Wait,
     }
 }
 ```
@@ -125,4 +107,4 @@ impl Cap {
 
 ---
 
-← [05 · Look up a value between readings](05-lookup.md) · [Chapters](README.md) · [07 · Switch phases and replay the trip](07-phases.md) →
+← [05 · Read a signal as of a decision time](05-lookup.md) · [Chapters](README.md) · [07 · Orchestrate phase changes](07-phases.md) →

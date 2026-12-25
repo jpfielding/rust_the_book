@@ -1,247 +1,146 @@
 # Streaming 04 — Size history for nested windows
 
-← [03 · Give each phase its own guard](03-guards.md) · [Chapters](README.md) · [05 · Replay both machines](05-replay.md) →
+← [03 · Give each phase its own guard](03-guards.md) · [Chapters](README.md) · [05 · Replay both drivers](05-replay.md) →
 
-**What you'll have at the end** — A six-frame ring that answers two different questions about speed.
+**Goal** — Compare a visit-local rule with a continuous rule across re-entry.
 
-**Before you start** — Continue from [03 · Give each phase its own guard](03-guards.md).
+Work in `x_stl_phases/src/bin/streaming.rs`. Keep the earlier tests and apply the edits below.
 
-**Where your code goes** — `x_stl_phases/src/bin/streaming.rs`. Add the width helpers and update the pipeline constructor, guards and rule dispatch. Run commands from the workspace root.
+## 1. Replace the provisional bound
 
-## 1. Count the frames you need
+Delete only `const LOOKBACK: u64 = 5;` from chapter 01. Keep `RANGE_AGE` and `LIMIT`. Add the constants below. Settled needs two elapsed seconds, including both endpoints. Recent pause asks whether any such run ended in the last four integer instants. The earliest ending is three seconds back. Add the nested spans and take the maximum with the distance guard's lookback. The two endpoints are included once. At 9 s the possible runs cover 4–6, 5–7, 6–8 and 7–9.
 
-Remove the hard-coded capacity. Add two rules that run only in Inspecting. Both use speed. They differ in how far back they may read.
+The oldest retained sample also covers point lookups for infrequent channels. Its real timestamp determines freshness. Here every queue shares the largest bound. Shorter per-channel bounds are an optional refinement.
 
-- **Settled** requires speed ≤ 10 on the last three frames **of this visit**.
-- **Recent pause** asks whether, at any of the last four ticks, the vehicle had speed ≤ 10 for three consecutive frames ending at that tick. It may use **continuous** history across phases.
+## 2. Check every second of evidence
 
-Require the entire specified window before returning Pass or Fail, even when a shortcut seems possible. Otherwise return Warming. This convention keeps the exercise deterministic and simple.
+Implement `slow_window`. The first required instant is `t - (SLOW_SECONDS + span)`. Use checked arithmetic. Return Warming on underflow or if that instant precedes `entered`. Visit each integer second through `t` with speed freshness 1 s. Missing or stale evidence anywhere gives Unknown, even after a qualifying run. Count consecutive speeds ≤ 10 cm/s. Reset the count above 10. Remember whether any run reaches three instants, then return Pass or Fail after checking the full window.
 
-Draw the four candidate windows for Recent pause at tick 6. They end at 3, 4, 5 and 6. The earliest starts at 1. That's six distinct frames. The inner window and outer window share an endpoint.
+For Settled, use the current entry time and zero outer span. For Recent pause, use epoch 0 and `ENDING_SPAN`. A local window limits the times evaluated. A still-fresh value held at entry can supply the first instant.
 
-| Rule shape | Required frames |
-|---|---|
-| Instantaneous predicate | 1 |
-| Two children evaluated at the same tick | Larger child requirement |
-| Last N ticks of a child requiring K frames | N + K − 1 |
+## 3. Switch the rule set
 
-Compute this from rule descriptions, including **every phase and every guard**, once before ingest. Use the maximum for the shared ring. Reject invalid widths and arithmetic overflow. A lookback of five seconds at 1 Hz includes both endpoints, so it takes six frames. Tree depth alone tells you little about storage.
+In `handle`, replace the assignment that builds a vector containing only `base_rule` with `let rules = active_rules(&self.h, self.visit, t);`. Always run the base rule. Append Settled and Recent pause in that order only while Inspecting. At second 5, Selector sees the fast reading from 2 s still fresh at 3 s, but Guards entered at 4 and is warming. At second 6 the timer alone makes Settled pass. At 9, Guards starts a fresh visit and can still prove the earlier pause.
 
-## 2. Build the two windows from the same history
+## Write the code
+
+Add the following items at file scope, replacing the items identified above. Fill each `todo!()` yourself.
 
 ```rust
-const NEAR: usize = 2;
-const SLOW: usize = 3;
-const ENDINGS: usize = 4;
-
-fn nested_width(outer: usize, inner: usize) -> Result<usize, Error> { todo!() }
-fn required_frames() -> Result<usize, Error> { todo!() }
-
-impl Pipeline {
-    fn settled(&self) -> Verdict { todo!() }
-    fn recent_pause(&self) -> Verdict { todo!() }
+// 04 — Local and continuous windows
+const SLOW_SECONDS: u64 = 2;
+const ENDING_SPAN: u64 = 3;
+const NESTED: u64 = SLOW_SECONDS + ENDING_SPAN;
+const LOOKBACK: u64 = if RANGE_AGE > NESTED {
+    RANGE_AGE
+} else {
+    NESTED
+};
+fn slow_window(h: &History, t: u64, entered: u64, span: u64) -> Verdict {
+    todo!()
 }
-
-#[test]
-fn reentry_separates_the_two_windows() -> Result<(), Error> {
-    assert_eq!(nested_width(0, 3), Err(Error::BadWidth));
-    assert_eq!(nested_width(usize::MAX, 2), Err(Error::Overflow));
-    assert_eq!(required_frames()?, 6);
-    let mut p = Pipeline::new(Driver::Guards)?;
-    for f in trace() { p.step(f)?; }
-    assert_eq!(p.visit.entered, 9);
-    assert_eq!(p.settled(), Verdict::Warming);
-    assert_eq!(p.recent_pause(), Verdict::Pass);
-    Ok(())
+fn active_rules(h: &History, visit: Visit, t: u64) -> Vec<Rule> {
+    todo!()
 }
 ```
-
-1. Validate both widths before subtracting one from the inner width. Use checked addition. Compute the maximum of the instantaneous width, `NEAR`, `SLOW` and the nested requirement. Use `required_frames()?` in `Pipeline::new` and `NEAR` in the guard.
-2. In `settled`, request `SLOW` frames. Return Warming if any predate the visit or the window is short. Otherwise check every speed.
-3. In `recent_pause`, request exactly the nested width. Slide `windows(SLOW)` over the returned references. Ask whether any window has all speeds at most 10. Keep the visit boundary out of this calculation.
-4. Extend the Inspecting arm of `evaluate` with `"Settled"` and `"Recent pause"`. Run the re-entry test. Add assertions against the actual report as well, since calling the helpers alone cannot prove the dispatch is wired correctly.
-
-**Test** — Your computed capacity should be six. Compare the two rules below. At tick 5, Selector has enough local history to see the fast sample at 3. Guards entered later. At tick 9, Guards has a fresh visit but can still see the pause at 4–6.
-
-| Tick | Selector Settled | Guards Settled | Recent pause wherever active |
-|---|---|---|---|
-| 3 | Warming | Inactive | Warming |
-| 4 | Warming | Warming | Warming |
-| 5 | Fail | Warming | Fail |
-| 6 | Pass | Pass | Pass |
-| 7–8 | Inactive | Inactive | Inactive |
-| 9 | Inactive | Warming | Pass |
-
-**Think** — Why would clearing the ring on entry break tick 9? Why would keeping the ring without tracking entry also break it? Replace the outer four with seven and check that capacity becomes nine without changing the buffer code.
 
 ## Check your work
 
-```sh
-cargo test -p x_stl_phases --bin streaming reentry_separates_the_two_windows
-```
-
-At tick 9 Settled is Warming and Recent pause passes.
-
-## Compare your work
-
-<details><summary>Hint 1 · Nudge</summary>
-
-Count how many steps back you must walk, then count the current frame once. Apply the visit boundary to the oldest sample a nested expression can reach.
-
-</details>
-<details><summary>Hint 2 · APIs</summary>
-
-Try `checked_add`, `NonZeroUsize`, `Iterator::max` and `slice::windows`. If using slices, remember the two physical slices of a deque can split a logical window. Test across that split.
-
-</details>
-<details><summary>Hint 3 · Shape</summary>
-
-Represent a rule with a scope and an expression. An expression can be a predicate or a trailing Any or All with a width and boxed child. Give the expression both a history requirement and an evaluation operation. A fixed set of named rules is also fine for a first pass.
-
-</details>
-
-<details><summary>Solution · Separate local and continuous windows</summary>
-
-Replace the constants, width functions and temporal methods from the exercise. Also replace `new`, `decide` and `evaluate` on `Pipeline` and add the extra test. Keep `step` unchanged. The oldest tick tells us whether the entire local window belongs to the current visit. Recent pause ignores the visit boundary.
+Add these checks at file scope.
 
 ```rust
-const NEAR: usize = 2;
-const SLOW: usize = 3;
-const ENDINGS: usize = 4;
-
-fn nested_width(outer: usize, inner: usize) -> Result<usize, Error> {
-    if outer == 0 || inner == 0 {
-        return Err(Error::BadWidth);
-    }
-    outer.checked_add(inner - 1).ok_or(Error::Overflow)
-}
-
-fn required_frames() -> Result<usize, Error> {
-    if NEAR == 0 {
-        return Err(Error::BadWidth);
-    }
-    Ok(1.max(NEAR).max(SLOW).max(nested_width(ENDINGS, SLOW)?))
-}
-impl Pipeline {
-    fn new(driver: Driver) -> Result<Self, Error> {
-        Ok(Self {
-            history: History::new(required_frames()?)?,
-            driver,
-            visit: Visit {
-                phase: Phase::Idle,
-                entered: 0,
-            },
-        })
-    }
-
-    fn decide(&self) -> Decision {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.driver {
-            Driver::Selector if f.mode != self.visit.phase => Decision::Change(f.mode, "mode"),
-            Driver::Selector => Decision::Stay,
-            Driver::Guards => match self.visit.phase {
-                Phase::Idle if f.start => Decision::Change(Phase::Transit, "start"),
-                Phase::Inspecting if f.done => Decision::Change(Phase::Idle, "done"),
-                Phase::Transit => {
-                    let Some(near) = self.history.last(NEAR).expect("NEAR fits") else {
-                        return Decision::Warming;
-                    };
-                    if near[0].tick < self.visit.entered {
-                        return Decision::Warming;
-                    }
-                    if near.iter().all(|x| x.distance <= 2) {
-                        Decision::Change(Phase::Inspecting, "distance")
-                    } else {
-                        Decision::Stay
-                    }
-                }
-                Phase::Idle | Phase::Inspecting => Decision::Stay,
-            },
+#[test]
+fn timer_and_reentry() -> Result<(), InputError> {
+    let mut p = Pipeline::new(guards);
+    let mut reports = Vec::new();
+    for m in trip() {
+        if let Some(r) = p.handle(m)? {
+            reports.push(r);
         }
     }
-
-    fn evaluate(&self) -> Vec<(&'static str, Verdict)> {
-        let f = self
-            .history
-            .frames
-            .back()
-            .expect("step just accepted a frame");
-        match self.visit.phase {
-            Phase::Idle => vec![("Parked", verdict(f.speed == 0))],
-            Phase::Transit => vec![("Progress", verdict(f.distance < 10))],
-            Phase::Inspecting => vec![
-                ("Camera", verdict(f.camera_ready)),
-                ("Settled", self.settled()),
-                ("Recent pause", self.recent_pause()),
-            ],
-        }
-    }
-
-    fn settled(&self) -> Verdict {
-        let Some(frames) = self.history.last(SLOW).expect("SLOW fits") else {
-            return Verdict::Warming;
-        };
-        if frames[0].tick < self.visit.entered {
-            return Verdict::Warming;
-        }
-        verdict(frames.iter().all(|f| f.speed <= 10))
-    }
-
-    fn recent_pause(&self) -> Verdict {
-        let n = nested_width(ENDINGS, SLOW).expect("width validated at construction");
-        let Some(frames) = self.history.last(n).expect("nested window fits") else {
-            return Verdict::Warming;
-        };
-        verdict(
-            frames
-                .windows(SLOW)
-                .any(|w| w.iter().all(|f| f.speed <= 10)),
-        )
-    }
+    assert_eq!(reports[5].rules[1], ("Settled", Warming));
+    assert_eq!(reports[6].rules[1], ("Settled", Pass));
+    assert_eq!(
+        reports[9].rules,
+        [
+            ("Camera", Fail),
+            ("Settled", Warming),
+            ("Recent pause", Pass)
+        ]
+    );
+    Ok(())
 }
 #[test]
-fn check_inspection_reports() -> Result<(), Error> {
-    use Verdict::*;
-    for (driver, expected) in [
-        (
-            Driver::Selector,
-            vec![
-                (3, Warming, Warming),
-                (4, Warming, Warming),
-                (5, Fail, Fail),
-                (6, Pass, Pass),
-            ],
-        ),
-        (
-            Driver::Guards,
-            vec![
-                (4, Warming, Warming),
-                (5, Warming, Fail),
-                (6, Pass, Pass),
-                (9, Warming, Pass),
-            ],
-        ),
-    ] {
-        let mut p = Pipeline::new(driver)?;
-        let mut seen = Vec::new();
-        for f in trace() {
-            let r = p.step(f)?;
-            if r.visit.phase == Phase::Inspecting {
-                seen.push((r.tick, r.rules[1].1, r.rules[2].1));
-            }
-        }
-        assert_eq!(seen, expected);
-    }
+fn a_gap_in_the_middle_matters() -> Result<(), InputError> {
+    let mut h = History::new();
+    h.accept(0, Speed(0))?;
+    h.accept(3, Speed(0))?;
+    h.close(3)?;
+    assert_eq!(slow_window(&h, 3, 1, 0), Unknown);
     Ok(())
 }
 ```
 
+From the workspace root, run `cargo test -p x_stl_phases --bin streaming`. Expect 8 passing tests.
+
+<details><summary>Hint · Where to look</summary>
+
+Three consecutive integer instants span two seconds. The two windows differ only in where counting may start.
+
 </details>
 
----
+<details><summary>Solution · Size history for nested windows</summary>
 
-← [03 · Give each phase its own guard](03-guards.md) · [Chapters](README.md) · [05 · Replay both machines](05-replay.md) →
+A full speed scan can prove a pause from a previous visit. Settled checks only the current visit.
+
+```rust
+// 04 — Local and continuous windows
+const SLOW_SECONDS: u64 = 2;
+const ENDING_SPAN: u64 = 3;
+const NESTED: u64 = SLOW_SECONDS + ENDING_SPAN;
+const LOOKBACK: u64 = if RANGE_AGE > NESTED {
+    RANGE_AGE
+} else {
+    NESTED
+};
+fn slow_window(h: &History, t: u64, entered: u64, span: u64) -> Verdict {
+    let Some(first) = t.checked_sub(
+        SLOW_SECONDS
+            .checked_add(span)
+            .expect("fixed window spans fit u64"),
+    ) else {
+        return Warming;
+    };
+    if first < entered {
+        return Warming;
+    }
+    let mut run = 0;
+    let mut found = false;
+    for second in first..=t {
+        let Fresh(s) = h.speed.at(second, 1) else {
+            return Unknown;
+        };
+        if s.value <= 10 {
+            run += 1;
+        } else {
+            run = 0;
+        }
+        if run > SLOW_SECONDS {
+            found = true;
+        }
+    }
+    if found { Pass } else { Fail }
+}
+fn active_rules(h: &History, visit: Visit, t: u64) -> Vec<Rule> {
+    let mut rules = vec![base_rule(h, visit.phase, t)];
+    if visit.phase == Inspecting {
+        rules.push(("Settled", slow_window(h, t, visit.entered, 0)));
+        rules.push(("Recent pause", slow_window(h, t, 0, ENDING_SPAN)));
+    }
+    rules
+}
+```
+
+</details>
+
+← [03 · Give each phase its own guard](03-guards.md) · [Chapters](README.md) · [05 · Replay both drivers](05-replay.md) →

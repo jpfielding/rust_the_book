@@ -2,24 +2,24 @@
 
 **[Start the first chapter](docs/foundations/00-channels.md) · [Browse all four tracks](docs/README.md)**
 
-Write your own monitor under `src/`, then open a folded solution to compare one milestone at a time. The two aircraft guides use the same inputs and policies so you can compare how Rust represents each transition.
+Write your monitor under `src/bin/`. Each sender updates its own signal. A separate timer decides when to evaluate the current phase and its rules.
 
 ## Examples
 
-Foundations has a [folded solution](docs/foundations/complete.md). The other three tracks have completed programs in `examples/`. Cargo selects them separately from your practice binaries, even if the names match.
+Each guide ends with a folded, complete program. Use the matching binary name with Cargo after you write it.
 
 | Guide | Completed code | What to look for |
 |---|---|---|
-| [Foundations](docs/foundations/README.md) | [Folded solution](docs/foundations/complete.md) | Follow a sparse speed signal through a two-second guard and a phase change. |
-| [Streaming](docs/streaming/README.md) | [streaming.rs](examples/streaming.rs) | Compare the selector and per-phase guards at ticks 3, 5 and 9. |
-| [Runtime enum](docs/runtime/README.md) | [runtime.rs](examples/runtime.rs) | Watch a pending takeoff pause taxi checks before the phase changes. |
-| [Typestate](docs/typestate/README.md) | [typestate.rs](examples/typestate.rs) | Follow a guard proof through a legal edge and compare the same flight with the enum version. |
+| [Foundations](docs/foundations/README.md) | [Coordinator](docs/foundations/complete.md) | Two independent sensors and a timer-only transition |
+| [Streaming](docs/streaming/README.md) | [Two drivers](docs/streaming/complete.md) | One mode signal versus state-specific guards |
+| [Runtime enum](docs/runtime/README.md) | [Flight replay](docs/runtime/complete.md) | A timer confirms takeoff at second 13 |
+| [Typestate](docs/typestate/README.md) | [Typed flight replay](docs/typestate/complete.md) | An owned guard proof authorizes a legal transition |
 
-From the workspace root, run any example independently or test all three.
+For example, after completing Streaming, run these commands from the workspace root.
 
 ```sh
-cargo run -p x_stl_phases --example streaming
-cargo run -p x_stl_phases --example runtime
-cargo run -p x_stl_phases --example typestate
-cargo test -p x_stl_phases --examples
+cargo test -p x_stl_phases --bin streaming
+cargo run -p x_stl_phases --bin streaming
 ```
+
+The older files in `examples/` use synchronized inputs. The chapter tests and expected reports apply to the independent-signal programs in the guides.

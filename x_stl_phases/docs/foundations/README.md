@@ -1,26 +1,36 @@
-# Foundations — From a channel to a phase
+# Foundations — Coordinate independent signals
 
-[All tracks](../README.md) · [Start with channels](00-channels.md)
+[All tracks](../README.md) · [Start with channels](00-channels.md) · [Jump to independent producers](03-trace.md)
 
-A vehicle is close enough to inspect a site at second 3 and stopped at second 5. Why does the monitor wait until second 6? Build the answer one test at a time.
+A roadside rangefinder and a vehicle’s wheel encoder publish independently. The coordinator must decide when inspection can begin. Neither sensor sends a message at the instant the decision changes.
 
-## How to work
+## What you build
 
-Use one practice binary, `x_stl_phases/src/bin/foundations.rs`. Start with an empty `main` and keep it until chapter 07. Each chapter adds one test. Try the numbered steps first, then open the hint or folded solution. The solution supplies the implementation and the visible test stays in your file.
+| Producer or clock | Message | Coordinator action |
+|---|---|---|
+| Rangefinder | Distance in meters at a source timestamp | Update only the distance history |
+| Wheel encoder | Speed in cm/s at a source timestamp | Update only the speed history |
+| Decision timer | Evaluate through a chosen time | Read the evidence needed by the active phase and decide once |
+
+A **channel** names a quantity. A **sample** records its value at one time. A **signal** is the ordered history of one channel. A **trace** organizes those signals for one subject. They share a time coordinate, but each has its own observation times. The **coordinator** decides which signals to consult and when.
+
+## Work through the chapters
+
+Use `x_stl_phases/src/bin/foundations.rs`. Keep an empty `main` until chapter 07. Add the visible tests as you go. Open the hints and folded implementations after trying each step.
+
+**Already started the frame version?** Keep chapters 00–02. [Resume at chapter 03](03-trace.md) with your existing signal. Chapter 04 converts its vector to a deque.
 
 | Chapter | What you build | Rust practice |
 |---|---|---|
-| [00 · Name the channels](00-channels.md) | Two channel names that know their measurement units. | Enums and exhaustive matching |
-| [01 · Record a sample](01-samples.md) | One timestamped observation and a way to represent a missing reading. | Structs and Option |
-| [02 · Build a signal](02-signals.md) | A time-ordered sequence for one channel that rejects duplicate and reversed timestamps. | Vec, mutable borrowing and Result |
-| [03 · Read a trace by row or column](03-trace.md) | Seven frames that you can also read as five speed samples. | BTreeMap and iteration |
-| [04 · Retain a bounded history](04-history.md) | A rolling two-second window that preserves a reading from before its left edge. | VecDeque and ownership |
-| [05 · Look up a value between readings](05-lookup.md) | A lookup that distinguishes a held value, a missing channel and a query outside retained time. | Iterators and the ? operator |
-| [06 · Measure a rule over time](06-rules.md) | A signed speed margin for every frame, including an unknown first result. | Checked arithmetic and minimum |
-| [07 · Switch phases and replay the trip](07-phases.md) | A two-state monitor that enters inspection at second 6 and leaves at second 8. | Match guards and state |
+| [00 · Name the channels](00-channels.md) | Name a quantity and its unit. | Enums |
+| [01 · Record a sample](01-samples.md) | Distinguish an observed zero from no observation. | Option |
+| [02 · Build a signal](02-signals.md) | Order samples within one channel. | Vec and Result |
+| [03 · Route independent producers](03-trace.md) | Accept interleaved events without pairing their timestamps. | Routing with match |
+| [04 · Bound each signal’s history](04-history.md) | Retain separate rolling histories and reject late or excess input explicitly. | VecDeque |
+| [05 · Read a signal as of a decision time](05-lookup.md) | Distinguish missing, fresh and stale evidence without looking ahead. | Reverse iteration |
+| [06 · Combine evidence across signals](06-rules.md) | Require a current range and two seconds of low speed for arrival. | Pattern matching and margins |
+| [07 · Orchestrate phase changes](07-phases.md) | Drive a state machine with both sensor messages and timer decisions. | Message dispatch |
 
-## Read the data two ways
+[Complete replay and folded solution](complete.md) · [Streaming comparison](../streaming/README.md)
 
-A **channel** tells you what is measured. A **sample** gives one value at a time. Follow one channel down the [trip table](03-trace.md) to see a **signal**. Read across one row to see a **frame**. Read all the rows in order for the **trace**. A **history** keeps the portion needed to answer recent questions.
-
-Compare your work with the [expected replay and folded solution](complete.md). After the replay, [streaming](../streaming/README.md) compares two ways of choosing the phase and changes which rules run.
+The streaming lab keeps independent producers and adds typed channels, two drivers and phase-specific rules. The replay assumes normalized event times, ordered observations within each channel and an explicit decision deadline. It does not implement clock synchronization or network transport.

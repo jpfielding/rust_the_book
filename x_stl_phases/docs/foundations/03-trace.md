@@ -1,66 +1,79 @@
-# Foundations 03 — Read a trace by row or column
+# Foundations 03 — Route independent producers
 
-← [02 · Build a signal](02-signals.md) · [Chapters](README.md) · [04 · Retain a bounded history](04-history.md) →
+← [02 · Build a signal](02-signals.md) · [Chapters](README.md) · [04 · Bound each signal’s history](04-history.md) →
 
-**What you'll have at the end** — Seven frames that you can also read as five speed samples.
+**What you'll have at the end** — Accept interleaved events without pairing their timestamps.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Keep all previous code. Add this chapter’s items at file scope.
+**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. If you started the former frame exercise, read the migration note below before editing.
 
-A **frame** groups the observations that arrived together. A **trace** is the sequence of frames in time order. Read across a row to see one frame. Read down a column, skipping blanks, to see one sampled signal.
+## 1. Separate the sender from the measurement
 
-| Second | Distance (m) | Speed (cm/s) |
-|---:|---:|---:|
-| 0 | 9 | 80 |
-| 2 | 3 | 30 |
-| 3 | 2 | — |
-| 4 | — | 5 |
-| 5 | 1 | 0 |
-| 6 | 1 | — |
-| 8 | 5 | 60 |
+A roadside rangefinder reports the distance to an inspection point. A wheel encoder on the vehicle reports speed. They have separate senders, rates and delivery delays. The only association is that both describe **the same vehicle**. Use one trace per vehicle. In a fleet, route by vehicle ID before calling this code.
 
-A dash means no update. The zero at second 5 is a real reading. Times are whole seconds from the start of this trip.
+A **source** identifies the producer. A **channel** identifies what a rule reads. Bind Rangefinder to Distance and WheelEncoder to Speed. This exercise has one producer per channel. If a second device also measures speed, keep its identity until you choose an explicit selection or fusion policy.
 
-## 1. Construct the rows
+**Continuing from the old exercise?** Keep `Channel`, `Sample`, `Signal`, `OutOfOrder` and their tests from chapters 00–02. Set aside the unfinished `Frame`, row-based `Trace` and `trip` definitions. You will replace them here and in chapter 07.
 
-Store only present values in each frame. Implement `Frame::new` with two `if let Some(value)` checks. Build `trip` from the table. For second 3 write `Frame::new(3, Some(2), None)`.
+## 2. Write the smallest message
 
-Type this outline once. Replace each `todo!()` as you work through the steps.
+An event contains one source and one sample. The sample carries **event time**, expressed in seconds on the same trip timeline. Assume an adapter has already aligned clock origins and units. **Arrival order** is simply the order you call `ingest`. The senders never have to submit a joint reading.
+
+| Arrival | Sender | Event time | Value |
+|---|---|---|---|
+| 1 | Wheel encoder | 4 | 5 cm/s |
+| 2 | Rangefinder | 3 | 2 m |
+| 3 | Rangefinder | 4 | 1 m |
+
+## 3. Route before checking order
+
+Construct a `Trace` with one `Signal` per channel. Implement `Source::channel`, then dispatch to the matching mutable signal and reuse its `push`. The range reading at 3 is legal even though speed at 4 arrived first. A later speed reading at 3 is out of order for that specific signal.
+
+## Write the code
+
+Add this outline at file scope and fill in each placeholder in the order described above.
 
 ```rust
-use std::collections::BTreeMap;
-#[derive(Debug, PartialEq, Eq)]
-struct Frame {
-    at: u64,
-    values: BTreeMap<Channel, u32>,
+// 03 — Independent producers
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Rangefinder,
+    WheelEncoder,
 }
-impl Frame {
-    fn new(at: u64, distance: Option<u32>, speed: Option<u32>) -> Self { todo!() }
+use Source::{Rangefinder, WheelEncoder};
+impl Source {
+    fn channel(self) -> Channel { todo!() }
 }
-struct Trace(Vec<Frame>);
+#[derive(Debug, Clone, Copy)]
+struct Event {
+    source: Source,
+    sample: Sample,
+}
+fn event(source: Source, at: u64, value: u32) -> Event { todo!() }
+
+struct Trace {
+    distance: Signal,
+    speed: Signal,
+}
 impl Trace {
-    fn signal(&self, channel: Channel) -> Result<Signal, OutOfOrder> { todo!() }
+    fn new() -> Self { todo!() }
+    fn ingest(&mut self, e: Event) -> Result<(), OutOfOrder> { todo!() }
 }
-fn trip() -> Trace { todo!() }
 ```
-
-## 2. Extract the column
-
-In `Trace::signal`, borrow each frame in order. When the requested key exists, pair the frame time with the value and call the checked `Signal::push`. Propagate an ordering error with `?`. Keep the trace available for a second projection.
-
-## 3. Compare the two views
-
-Print or assert the speed times, then repeat for distance. The raw trace is a fixture. Each projection checks its own time order. The live history in the next chapter checks every frame, even if different channels arrive.
 
 ## Check your work
 
-Add this test at file scope. Run the whole binary’s test suite from the workspace root.
+Add the following at file scope. Run the commands from the workspace root.
 
 ```rust
 #[test]
-fn project_one_column() -> Result<(), OutOfOrder> {
-    let speed = trip().signal(Speed)?;
-    let times: Vec<_> = speed.samples.iter().map(|s| s.at).collect();
-    assert_eq!(times, [0, 2, 4, 5, 8]);
+fn independent_clocks() -> Result<(), OutOfOrder> {
+    let mut trace = Trace::new();
+    trace.ingest(event(WheelEncoder, 4, 5))?;
+    trace.ingest(event(Rangefinder, 3, 2))?;
+    trace.ingest(event(Rangefinder, 4, 1))?;
+    assert_eq!(trace.speed.samples.len(), 1);
+    assert_eq!(trace.distance.samples.len(), 2);
+    assert_eq!(trace.ingest(event(WheelEncoder, 3, 80)), Err(OutOfOrder));
     Ok(())
 }
 ```
@@ -69,60 +82,64 @@ fn project_one_column() -> Result<(), OutOfOrder> {
 cargo test -p x_stl_phases --bin foundations
 ```
 
-The speed timestamps are 0, 2, 4, 5 and 8. Distance has six observations, with no update at 4.
+The two range observations survive. The reversed speed update fails.
 
-<details><summary>Hint · What does the map return?</summary>
+<details><summary>Hint · What to watch for</summary>
 
-`get(&channel)` gives `Option<&u32>`. Pattern-match `Some(&value)` to copy only the integer.
+A global last-seen timestamp would incorrectly reject the second arrival. Borrow only the destination signal.
 
 </details>
 
-<details><summary>Solution · Read a trace by row or column</summary>
+<details><summary>Solution · Route independent producers</summary>
 
-Keep the test above. Replace only this chapter’s implementation with the following code.
+Keep the tests above. Replace this chapter’s outline with the following implementation.
 
 ```rust
-// 03 — Frames and traces
-use std::collections::BTreeMap;
-#[derive(Debug, PartialEq, Eq)]
-struct Frame {
-    at: u64,
-    values: BTreeMap<Channel, u32>,
+// 03 — Independent producers
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Rangefinder,
+    WheelEncoder,
 }
-impl Frame {
-    fn new(at: u64, distance: Option<u32>, speed: Option<u32>) -> Self {
-        let mut values = BTreeMap::new();
-        if let Some(d) = distance {
-            values.insert(Distance, d);
+use Source::{Rangefinder, WheelEncoder};
+impl Source {
+    fn channel(self) -> Channel {
+        match self {
+            Rangefinder => Distance,
+            WheelEncoder => Speed,
         }
-        if let Some(s) = speed {
-            values.insert(Speed, s);
-        }
-        Self { at, values }
     }
 }
-struct Trace(Vec<Frame>);
+#[derive(Debug, Clone, Copy)]
+struct Event {
+    source: Source,
+    sample: Sample,
+}
+fn event(source: Source, at: u64, value: u32) -> Event {
+    Event {
+        source,
+        sample: Sample { at, value },
+    }
+}
+
+struct Trace {
+    distance: Signal,
+    speed: Signal,
+}
 impl Trace {
-    fn signal(&self, channel: Channel) -> Result<Signal, OutOfOrder> {
-        let mut result = Signal::new(channel);
-        for f in &self.0 {
-            if let Some(&value) = f.values.get(&channel) {
-                result.push(Sample { at: f.at, value })?;
-            }
+    fn new() -> Self {
+        Self {
+            distance: Signal::new(Distance),
+            speed: Signal::new(Speed),
         }
-        Ok(result)
     }
-}
-fn trip() -> Trace {
-    Trace(vec![
-        Frame::new(0, Some(9), Some(80)),
-        Frame::new(2, Some(3), Some(30)),
-        Frame::new(3, Some(2), None),
-        Frame::new(4, None, Some(5)),
-        Frame::new(5, Some(1), Some(0)),
-        Frame::new(6, Some(1), None),
-        Frame::new(8, Some(5), Some(60)),
-    ])
+    fn ingest(&mut self, e: Event) -> Result<(), OutOfOrder> {
+        let signal = match e.source.channel() {
+            Distance => &mut self.distance,
+            Speed => &mut self.speed,
+        };
+        signal.push(e.sample)
+    }
 }
 ```
 
@@ -130,4 +147,4 @@ fn trip() -> Trace {
 
 ---
 
-← [02 · Build a signal](02-signals.md) · [Chapters](README.md) · [04 · Retain a bounded history](04-history.md) →
+← [02 · Build a signal](02-signals.md) · [Chapters](README.md) · [04 · Bound each signal’s history](04-history.md) →
