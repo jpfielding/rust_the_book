@@ -2,6 +2,8 @@
 
 [All approaches](../README.md) · [Start chapter 00](00-frames.md)
 
+If channels, signals or traces are unfamiliar, start with [Foundations](../foundations/README.md). This track uses a new trace with one complete frame per second.
+
 At tick 3 a vehicle reports that it is inspecting a site. Its distance sensor has only one near reading. Build two monitors over the same frames and see which one waits for a second reading.
 
 Work in `x_stl_phases/src/bin/streaming.rs`. Each chapter builds on the previous one. Run the checkpoint before you move on. The folded answers show what to add or replace if you get stuck.
