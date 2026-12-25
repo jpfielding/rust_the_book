@@ -23,6 +23,31 @@ pub struct Sample {
     value: u32,
 }
 
+struct OutOfOrder;
+
+struct Signal {
+    channel: Channel,
+    samples: Vec<Sample>,
+}
+
+impl Signal {
+    fn new(channel: Channel) -> Self {
+        Self {
+            channel,
+            samples: Vec::new(),
+        }
+    }
+    fn push(&mut self, s: Sample) -> Result<(), OutOfOrder> {
+        if let Some(last) = self.samples.last()
+            && last.at >= s.at
+        {
+            return Err(OutOfOrder);
+        }
+        self.samples.push(s);
+        Ok(())
+    }
+}
+
 #[test]
 fn units_follow_the_channels() {
     assert_eq!(Distance.unit(), "m");
