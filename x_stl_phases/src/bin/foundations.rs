@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, btree_map::Range};
+
 fn main() {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -22,6 +24,7 @@ pub struct Sample {
     at: u64,
     value: u32,
 }
+#[derive(Debug, PartialEq, Eq)]
 
 struct OutOfOrder;
 
@@ -48,6 +51,38 @@ impl Signal {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    RangeFinder,
+    WheelEncoder,
+}
+use Source::{RangeFinder, WheelEncoder};
+impl Source {
+    fn channe(self) -> Channel {
+        todo!()
+    }
+}
+#[derive(Debug, Clone, Copy)]
+struct Event {
+    source: Source,
+    sample: Sample,
+}
+fn event(source: Source, at: u64, value: u32) -> Event {
+    todo!()
+}
+struct Trace {
+    distance: Signal,
+    speed: Signal,
+}
+impl Trace {
+    fn new() -> Self {
+        todo!()
+    }
+    fn ingest(&mut self, e: Event) -> Result<(), OutOfOrder> {
+        todo!()
+    }
+}
+
 #[test]
 fn units_follow_the_channels() {
     assert_eq!(Distance.unit(), "m");
@@ -59,4 +94,27 @@ fn zero_is_an_observation() {
     let stopped = Sample { at: 5, value: 0 };
     assert_ne!(Some(stopped), None);
     assert_eq!(stopped.at, 5);
+}
+
+#[test]
+fn reject_backwards_time() -> Result<(), OutOfOrder> {
+    let mut speed = Signal::new(Speed);
+    speed.push(Sample { at: 2, value: 30 })?;
+    for at in [2, 1] {
+        assert_eq!(speed.push(Sample { at, value: 5 }), Err(OutOfOrder));
+    }
+    assert_eq!(speed.samples.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn independent_clocks() -> Result<(), OutOfOrder> {
+    let mut trace = Trace::new();
+    trace.ingest(event(WheelEncoder, 4, 5))?;
+    trace.ingest(event(RangeFinder, 3, 2))?;
+    trace.ingest(event(RangeFinder, 4, 1))?;
+    assert_eq!(trace.speed.samples.len(), 1);
+    assert_eq!(trace.distance.samples.len(), 2);
+    assert_eq!(trace.ingest(event(WheelEncoder, 3, 80)), Err(OutOfOrder));
+    Ok(())
 }
