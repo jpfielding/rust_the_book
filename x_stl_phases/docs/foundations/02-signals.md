@@ -1,98 +1,53 @@
-# Foundations 02 — Build a signal
+# 02 · Look up a held value
 
-← [01 · Record a sample](01-samples.md) · [Chapters](README.md) · [03 · Route independent producers](03-trace.md) →
+[Back](01-samples.md) · [Chapters](README.md) · [Next](03-trace.md)
 
-**What you'll have at the end** — A time-ordered sequence for one channel that rejects duplicate and reversed timestamps.
+The encoder is silent at second 3. Its last reading still describes the interval until second 4.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Keep all previous code. Add this chapter’s items at file scope.
+## Build in `foundations.rs`
 
-A **signal** describes one quantity over time. Our sampled representation records only the times when the sensor spoke. Later we’ll decide what its value means between those observations. For now, two readings at the same time would make the ordering ambiguous.
-
-## 1. Start an empty signal
-
-Define `OutOfOrder` and `Signal`. Implement `new` with one channel and an empty vector. The sequence owns each sample it accepts.
-
-Type this outline once. Replace each `todo!()` as you work through the steps.
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-struct OutOfOrder;
-
-struct Signal {
-    channel: Channel,
-    samples: Vec<Sample>,
-}
-impl Signal {
-    fn new(channel: Channel) -> Self { todo!() }
-    fn push(&mut self, s: Sample) -> Result<(), OutOfOrder> { todo!() }
-}
-```
-
-## 2. Validate before appending
-
-In `push`, borrow the last sample. If its time is greater than or equal to the incoming time, return `Err(OutOfOrder)` before mutating the vector. An empty signal accepts its first reading at any time. Otherwise append and return `Ok(())`.
+Wrap Vec<Sample> in Signal. Implement at using partition_point on sorted samples. Match the offline demo, including its first-value fallback. Predict what happens before the first reading. Streaming will remove that fallback.
 
 ## Check your work
 
-Add this test at file scope. Run the whole binary’s test suite from the workspace root.
-
 ```rust
 #[test]
-fn reject_backwards_time() -> Result<(), OutOfOrder> {
-    let mut speed = Signal::new(Speed);
-    speed.push(Sample { at: 2, value: 30 })?;
-    for at in [2, 1] {
-        assert_eq!(speed.push(Sample { at, value: 5 }), Err(OutOfOrder));
-    }
-    assert_eq!(speed.samples.len(), 1);
-    Ok(())
+fn hold() {
+    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(3)), Some(4.));
+    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(Signal(vec![]).at(sec(1)), None);
 }
 ```
 
-```sh
-cargo test -p x_stl_phases --bin foundations
-```
+Run `cargo test -p x_stl_phases --bin foundations`. At 3 the speed is 4. The offline fallback also returns 4 at 0.
 
-Both rejected inputs leave the original sample intact.
-
-<details><summary>Hint · How do I borrow the last sample?</summary>
-
-`Vec::last` gives `Option<&Sample>`. Use `is_some_and` to check the time without removing the sample.
-
-</details>
-
-<details><summary>Solution · Build a signal</summary>
-
-Keep the test above. Replace only this chapter’s implementation with the following code.
+<details>
+<summary>Solution · compare after trying</summary>
 
 ```rust
-// 02 — Signals
-#[derive(Debug, PartialEq, Eq)]
-struct OutOfOrder;
-
-struct Signal {
-    channel: Channel,
-    samples: Vec<Sample>,
-}
+/// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
+pub struct Signal(pub Vec<Sample>);
+/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
 impl Signal {
-    fn new(channel: Channel) -> Self {
-        Self {
-            channel,
-            samples: Vec::new(),
+    pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
+        let s = &self.0;
+        if s.is_empty() {
+            return None;
         }
-    }
-    fn push(&mut self, s: Sample) -> Result<(), OutOfOrder> {
-        if self.samples.last().is_some_and(|last| s.at <= last.at) {
-            return Err(OutOfOrder);
+        if t < s[0].t {
+            return Some(s[0].v);
         }
-        self.samples.push(s);
-        Ok(())
+        // First index strictly after t; ZOH value is the one before it.
+        let i = s.partition_point(|s| s.t <= t);
+        if i == 0 {
+            return Some(s[0].v);
+        }
+        Some(s[i - 1].v)
     }
 }
 ```
 
 </details>
 
----
-
-← [01 · Record a sample](01-samples.md) · [Chapters](README.md) · [03 · Route independent producers](03-trace.md) →
+[Continue →](03-trace.md)

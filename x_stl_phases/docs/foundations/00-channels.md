@@ -1,85 +1,40 @@
-# Foundations 00 — Name the channels
+# 00 · Name the channels
 
-[All tracks](../README.md) · [Chapters](README.md) · [01 · Record a sample](01-samples.md) →
+[Back](README.md) · [Chapters](README.md) · [Next](01-samples.md)
 
-**What you'll have at the end** — Two channel names that know their measurement units.
+A channel is the string used to find a signal. Two devices can publish to different keys without agreeing on a sampling rate.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Create the file in step 1.
+Read the [dependency setup](../README.md) first.
 
-At second 3 the rangefinder reports a distance of 2. Is that two meters, two seconds, or a speed? A **channel** names the quantity being observed. The number belongs in a later step. Start by making the channel names impossible to misspell in compiled code.
+## Build in `foundations.rs`
 
-## 1. Set up the practice binary
-
-Create `x_stl_phases/src/bin/foundations.rs` from the workspace root. Add `fn main() {}` and leave it empty until chapter 07. All code in this track uses the standard library.
-
-Type this outline once. Fill in the method after reading step 2.
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Channel {
-    Distance,
-    Speed,
-}
-use Channel::{Distance, Speed};
-
-impl Channel {
-    fn unit(self) -> &'static str { todo!() }
-}
-```
-
-## 2. Give each channel a unit
-
-Declare `Distance` and `Speed`. Use `match self` inside `unit` to return `"m"` or `"cm/s"`. Keep both arms explicit. As an experiment, add a third channel and see where the compiler asks for its unit. Remove it before continuing.
+Import the same clock and map as the demo. Define DIST and SPEED as string constants. Write sec(i64) to turn fixture offsets into UTC instants. Only the test data uses whole seconds.
 
 ## Check your work
 
-Add this test at file scope. Run the whole binary’s test suite from the workspace root.
-
 ```rust
 #[test]
-fn units_follow_the_channel() {
-    assert_eq!(Distance.unit(), "m");
-    assert_eq!(Speed.unit(), "cm/s");
+fn clock() {
+    assert_ne!(DIST, SPEED);
+    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 ```
 
-```sh
-cargo test -p x_stl_phases --bin foundations
-```
+Run `cargo test -p x_stl_phases --bin foundations`. The two keys differ and the timestamps are three seconds apart.
 
-Both units match. Changing either string should fail the test.
-
-<details><summary>Hint · Why derive Ord now?</summary>
-
-Chapter 03 uses channel names as ordered map keys. Derive `PartialOrd` and `Ord` together.
-
-</details>
-
-<details><summary>Solution · Name the channels</summary>
-
-Keep the empty `main` and the test above. Replace only this chapter’s implementation with the following code.
+<details>
+<summary>Solution · compare after trying</summary>
 
 ```rust
-// 00 — Channels
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Channel {
-    Distance,
-    Speed,
-}
-use Channel::{Distance, Speed};
-
-impl Channel {
-    fn unit(self) -> &'static str {
-        match self {
-            Distance => "m",
-            Speed => "cm/s",
-        }
-    }
+use chrono::{DateTime, Duration, Utc};
+use std::collections::HashMap;
+const DIST: &str = "distance";
+const SPEED: &str = "speed";
+fn sec(n: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(n, 0).unwrap()
 }
 ```
 
 </details>
 
----
-
-[All tracks](../README.md) · [Chapters](README.md) · [01 · Record a sample](01-samples.md) →
+[Continue →](01-samples.md)

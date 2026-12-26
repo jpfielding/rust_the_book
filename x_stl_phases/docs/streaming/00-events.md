@@ -1,151 +1,291 @@
-# Streaming 00 — Separate observations from decisions
+# 00 · Separate arrival from evaluation
 
-[All tracks](../README.md) · [Chapters](README.md) · [01 · Bound each signal independently](01-history.md) →
+[Back](README.md) · [Chapters](README.md) · [Next](01-history.md)
 
-**Goal** — Feed interleaved events and independent timer messages.
+A producer can run ahead. The decision at 3 must exclude a speed observation stamped 4.
 
-Work in `x_stl_phases/src/bin/streaming.rs`. Start with the scaffold below.
+Read the [dependency setup](../README.md) first.
 
-## 1. Separate the two clocks
+Reuse Foundations 00–06, including the tests. Leave out its phase and main.
 
-Create `x_stl_phases/src/bin/streaming.rs` and put the scaffold below at file scope. It includes an empty `main`. `Observe(at, event)` carries the observation time in seconds. Its enum variant identifies the channel and gives its value a type. `Evaluate(t)` is a deadline. No observation initiates a decision. One timer message does, even when all six senders are silent.
-
-## 2. Write the fixture
-
-Replace the body of `trip` with a vector in the exact arrival order below. On each row, append the observations left to right and then one `Evaluate`. For example, the first message is `Observe(0, Mode(Idle))`. The first number in each cell belongs to its producer. You never have to fill in a missing column.
-
-| Evaluate at | Observations received since the previous deadline |
-|---:|---|
-| 0 | 0 Mode(Idle), 0 Start(false), 0 Speed(0) |
-| 1 | 1 Start(true), 1 Distance(7), 1 Mode(Transit) |
-| 2 | 2 Speed(150), 2 Distance(4) |
-| 3 | **4 Speed(5)**, 3 Distance(2), 3 Camera(true), 3 Mode(Inspecting) |
-| 4 | 4 Distance(1), 4 Done(false) |
-| 5 | 5 Speed(0), 5 Camera(true) |
-| 6 | No observations |
-| 7 | 7 Done(true), 7 Mode(Idle), 7 Speed(0) |
-| 8 | 8 Mode(Transit), 8 Start(true), 8 Distance(1), 8 Speed(80) |
-| 9 | 9 Distance(1), 9 Speed(60), 9 Camera(false) |
-
-Distance is in meters and speed in cm/s. At the 3 s decision the speed producer is ahead. At 6 s only the timer advances. Predict which speed is visible each time.
-
-## Write the code
-
-Use the empty `main` shown here. Fill each `todo!()` yourself.
+<details>
+<summary>Starting code · expand if starting here</summary>
 
 ```rust
-// 00 — Independent observations and decisions
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Idle,
-    Transit,
-    Inspecting,
-}
-use Phase::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
-    Mode(Phase),
-    Start(bool),
-    Distance(u32),
-    Done(bool),
-    Speed(u32),
-    Camera(bool),
+use chrono::{DateTime, Duration, Utc};
+use std::collections::HashMap;
+const DIST: &str = "distance";
+const SPEED: &str = "speed";
+fn sec(n: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(n, 0).unwrap()
 }
-use Event::*;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Message {
-    Observe(u64, Event),
-    Evaluate(u64),
-}
-use Message::*;
-
-fn trip() -> Vec<Message> {
-    todo!()
+#[test]
+fn clock() {
+    assert_ne!(DIST, SPEED);
+    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
-fn main() {}
+/// A sample is a timestamped value.
+#[derive(Debug, Clone, Copy)]
+pub struct Sample {
+    pub t: DateTime<Utc>,
+    pub v: f64,
+}
+fn sample(n: i64, v: f64) -> Sample {
+    Sample { t: sec(n), v }
+}
+#[test]
+fn timestamp() {
+    let x = sample(3, 1.5);
+    assert_eq!((x.t, x.v), (sec(3), 1.5));
+}
+
+/// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
+pub struct Signal(pub Vec<Sample>);
+/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
+impl Signal {
+    pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
+        let s = &self.0;
+        if s.is_empty() {
+            return None;
+        }
+        if t < s[0].t {
+            return Some(s[0].v);
+        }
+        // First index strictly after t; ZOH value is the one before it.
+        let i = s.partition_point(|s| s.t <= t);
+        if i == 0 {
+            return Some(s[0].v);
+        }
+        Some(s[i - 1].v)
+    }
+}
+#[test]
+fn hold() {
+    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(3)), Some(4.));
+    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(Signal(vec![]).at(sec(1)), None);
+}
+
+/// A trace is a mapping from channel names to signals.
+pub struct Trace(pub HashMap<String, Signal>);
+fn yard() -> Trace {
+    Trace(HashMap::from([
+        (DIST.into(), Signal(vec![sample(3, 2.)])),
+        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+    ]))
+}
+#[test]
+fn independent() {
+    let tr = yard();
+    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
+    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+}
+
+/// Returns a sorted list of all sample times in the trace that are within the given time window.
+impl Trace {
+    pub fn sample_times_in_window(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let mut out: Vec<DateTime<Utc>> = self
+            .0
+            .values()
+            .flat_map(|sig| sig.0.iter().map(|s| s.t))
+            .filter(|&t| t >= from && t <= to)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+#[test]
+fn union() {
+    assert_eq!(
+        yard().sample_times_in_window(sec(2), sec(4)),
+        vec![sec(3), sec(4)]
+    );
+}
+
+/// The comparison operator for an atomic formula.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Gt,
+    Lt,
+    Ge,
+    Le,
+}
+
+/// An STL formula is a closed, recursive syntax tree. The variants cover atomic
+/// comparisons, the boolean connectives (negation, conjunction, disjunction), and
+/// the bounded temporal operators (always, eventually). Implication is a derived
+/// operator built from negation and disjunction (see [`implies`]).
+///
+/// Recursive variants box their children so the enum has a finite size.
+#[derive(Clone, Debug)]
+pub enum Formula {
+    /// `channel op bound`, e.g. `speed > 60`.
+    Atom { channel: String, op: Op, bound: f64 },
+    /// Logical negation of a subformula.
+    Not(Box<Formula>),
+    /// Conjunction: satisfied iff every child is satisfied.
+    And(Vec<Formula>),
+    /// Disjunction: satisfied iff at least one child is satisfied.
+    Or(Vec<Formula>),
+    /// `always` over the relative window `[a, b]`: the subformula must hold at
+    /// every sample time in the window.
+    Always {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+    /// `eventually` over the relative window `[a, b]`: the subformula must hold at
+    /// some sample time in the window.
+    Eventually {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+}
+/// `p -> q` is equivalent to `!p || q`.
+pub fn implies(p: Formula, q: Formula) -> Formula {
+    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+}
+fn lt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Lt,
+        bound,
+    }
+}
+fn ready() -> Formula {
+    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+}
+#[test]
+fn shape() {
+    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+}
+
+impl Formula {
+    /// The robustness of a formula at time `t` is a real number indicating how
+    /// strongly the formula is satisfied or violated there. Positive means
+    /// satisfied, negative means violated, and the magnitude is the margin.
+    ///
+    /// - **Atom**: signed distance of the signal value to the threshold. A missing
+    ///   channel or sample yields `-inf` (definitively violated).
+    /// - **Not**: negation of the child's robustness.
+    /// - **And**: minimum over the children (weakest link).
+    /// - **Or**: maximum over the children (strongest witness).
+    /// - **Always**: minimum of the subformula over the sample times in the window;
+    ///   `+inf` if the window is empty (vacuously satisfied).
+    /// - **Eventually**: maximum of the subformula over the sample times in the
+    ///   window; `-inf` if the window is empty.
+    pub fn robustness(&self, tr: &Trace, t: DateTime<Utc>) -> f64 {
+        match self {
+            Formula::Atom { channel, op, bound } => {
+                let Some(sig) = tr.0.get(channel) else {
+                    return f64::NEG_INFINITY;
+                };
+                let Some(v) = sig.at(t) else {
+                    return f64::NEG_INFINITY;
+                };
+                match op {
+                    Op::Gt | Op::Ge => v - bound,
+                    Op::Lt | Op::Le => bound - v,
+                }
+            }
+            Formula::Not(f) => -f.robustness(tr, t),
+            Formula::And(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::INFINITY, f64::min),
+            Formula::Or(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::NEG_INFINITY, f64::max),
+            Formula::Always { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::INFINITY, f64::min)
+            }
+            Formula::Eventually { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::NEG_INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            }
+        }
+    }
+}
+/// Evaluates the robustness of the formula at all sample times in the trace, and returns a signal of the robustness
+/// values at those times.
+pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Signal {
+    let samples = times
+        .iter()
+        .map(|&t| Sample {
+            t,
+            v: spec.robustness(tr, t),
+        })
+        .collect();
+    Signal(samples)
+}
+#[test]
+fn margins() {
+    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
+    assert_eq!(r.at(sec(3)), Some(-3.));
+    assert_eq!(r.at(sec(4)), Some(1.));
+}
+
 ```
+
+</details>
+
+## Build in `streaming.rs`
+
+Define Message::Observe(&'static str, Sample) and Evaluate(DateTime<Utc>). Write obs and tick helpers. Use string literals for this fixed set of producers. The Trace still owns its keys.
 
 ## Check your work
 
-Add these checks at file scope.
-
 ```rust
 #[test]
-fn decisions_have_their_own_clock() {
-    let messages = trip();
-    let times: Vec<_> = messages
-        .iter()
-        .filter_map(|m| match m {
-            Evaluate(t) => Some(*t),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(times, (0..10).collect::<Vec<_>>());
-    assert!(
-        messages
-            .windows(2)
-            .any(|pair| pair == [Evaluate(5), Evaluate(6)])
-    );
+fn separate() {
+    assert!(matches!(obs(SPEED,4,0.),Observe("speed",s) if s.t==sec(4)));
+    assert!(matches!(tick(3),Evaluate(t) if t==sec(3)));
 }
 ```
 
-From the workspace root, run `cargo test -p x_stl_phases --bin streaming`. Expect 1 passing test.
+Run `cargo test -p x_stl_phases --bin streaming`. One observation carries one value. A timer carries none.
 
-<details><summary>Hint · Where to look</summary>
-
-The first event at 4 s appears before the decision at 3 s. Keep that order.
-
-</details>
-
-<details><summary>Solution · Separate observations from decisions</summary>
-
-Keep the blank main and the visible test. Replace only the body of `trip`.
+<details>
+<summary>Solution · compare after trying</summary>
 
 ```rust
-fn trip() -> Vec<Message> {
-    vec![
-        Observe(0, Mode(Idle)),
-        Observe(0, Start(false)),
-        Observe(0, Speed(0)),
-        Evaluate(0),
-        Observe(1, Start(true)),
-        Observe(1, Distance(7)),
-        Observe(1, Mode(Transit)),
-        Evaluate(1),
-        Observe(2, Speed(150)),
-        Observe(2, Distance(4)),
-        Evaluate(2),
-        Observe(4, Speed(5)), // queued ahead of the next deadline
-        Observe(3, Distance(2)),
-        Observe(3, Camera(true)),
-        Observe(3, Mode(Inspecting)),
-        Evaluate(3),
-        Observe(4, Distance(1)),
-        Observe(4, Done(false)),
-        Evaluate(4),
-        Observe(5, Speed(0)),
-        Observe(5, Camera(true)),
-        Evaluate(5),
-        Evaluate(6),
-        Observe(7, Done(true)),
-        Observe(7, Mode(Idle)),
-        Observe(7, Speed(0)),
-        Evaluate(7),
-        Observe(8, Mode(Transit)),
-        Observe(8, Start(true)),
-        Observe(8, Distance(1)),
-        Observe(8, Speed(80)),
-        Evaluate(8),
-        Observe(9, Distance(1)),
-        Observe(9, Speed(60)),
-        Observe(9, Camera(false)),
-        Evaluate(9),
-    ]
+#[derive(Clone, Copy)]
+enum Message {
+    Observe(&'static str, Sample),
+    Evaluate(DateTime<Utc>),
+}
+use Message::*;
+fn obs(key: &'static str, n: i64, v: f64) -> Message {
+    Observe(key, sample(n, v))
+}
+fn tick(n: i64) -> Message {
+    Evaluate(sec(n))
 }
 ```
 
 </details>
 
-[All tracks](../README.md) · [Chapters](README.md) · [01 · Bound each signal independently](01-history.md) →
+[Continue →](01-history.md)

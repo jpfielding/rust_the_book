@@ -1,261 +1,402 @@
-# Typestate — Complete program
+# Typestate · Prove each edge · Completed example
 
-← [05 · Replay a complete flight](05-flight.md) · [Chapters](README.md) · [Further exercises](further.md)
+[Chapters](README.md) · [All tracks](../README.md)
 
-Run your practice binary from the workspace root.
+Run `cargo run -p x_stl_phases --bin typestate` after finishing the chapters. Eight handoffs, ending on Surface at 65.
 
-```sh
-cargo test -p x_stl_phases --bin typestate
-cargo run -p x_stl_phases --bin typestate
-```
-
-## Check the handoffs
-
-Both aircraft tracks must produce these same eight transitions. Compare the times with the most recent observation on each channel.
-
-```text
-13s  HANDOFF Surface -> DepartureClimb Nominal
-26s  HANDOFF DepartureClimb -> EnrouteClimb Nominal
-33s  HANDOFF EnrouteClimb -> Cruise Nominal
-40s  HANDOFF Cruise -> EnrouteDescent Nominal
-47s  HANDOFF EnrouteDescent -> TerminalApproach Nominal
-53s  HANDOFF TerminalApproach -> DepartureClimb GoAround
-59s  HANDOFF DepartureClimb -> TerminalApproach Nominal
-65s  HANDOFF TerminalApproach -> Surface Nominal
-```
-
-<details><summary>Solution · Complete monitor, replay and tests</summary>
+<details>
+<summary>Full program and tests</summary>
 
 ```rust
-// 00 — One aircraft, three producers
-use std::collections::{BTreeMap, VecDeque};
-type Name = &'static str;
-type Timestamp = u64;
 
-#[derive(Debug, Clone, Copy)]
-enum Source {
-    Altimeter,
-    Variometer,
-    Gps,
+use chrono::{DateTime, Duration, Utc};
+use std::collections::HashMap;
+const DIST: &str = "distance";
+const SPEED: &str = "speed";
+fn sec(n: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(n, 0).unwrap()
 }
-use Source::*;
-impl Source {
-    fn channel(self) -> Name {
+#[test]
+fn clock() {
+    assert_ne!(DIST, SPEED);
+    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
+}
+
+/// A sample is a timestamped value.
+#[derive(Debug, Clone, Copy)]
+pub struct Sample {
+    pub t: DateTime<Utc>,
+    pub v: f64,
+}
+fn sample(n: i64, v: f64) -> Sample {
+    Sample { t: sec(n), v }
+}
+#[test]
+fn timestamp() {
+    let x = sample(3, 1.5);
+    assert_eq!((x.t, x.v), (sec(3), 1.5));
+}
+
+/// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
+pub struct Signal(pub Vec<Sample>);
+/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
+impl Signal {
+    pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
+        let s = &self.0;
+        if s.is_empty() {
+            return None;
+        }
+        if t < s[0].t {
+            return Some(s[0].v);
+        }
+        // First index strictly after t; ZOH value is the one before it.
+        let i = s.partition_point(|s| s.t <= t);
+        if i == 0 {
+            return Some(s[0].v);
+        }
+        Some(s[i - 1].v)
+    }
+}
+#[test]
+fn hold() {
+    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(3)), Some(4.));
+    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(Signal(vec![]).at(sec(1)), None);
+}
+
+/// A trace is a mapping from channel names to signals.
+pub struct Trace(pub HashMap<String, Signal>);
+fn yard() -> Trace {
+    Trace(HashMap::from([
+        (DIST.into(), Signal(vec![sample(3, 2.)])),
+        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+    ]))
+}
+#[test]
+fn independent() {
+    let tr = yard();
+    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
+    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+}
+
+/// Returns a sorted list of all sample times in the trace that are within the given time window.
+impl Trace {
+    pub fn sample_times_in_window(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let mut out: Vec<DateTime<Utc>> = self
+            .0
+            .values()
+            .flat_map(|sig| sig.0.iter().map(|s| s.t))
+            .filter(|&t| t >= from && t <= to)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+#[test]
+fn union() {
+    assert_eq!(
+        yard().sample_times_in_window(sec(2), sec(4)),
+        vec![sec(3), sec(4)]
+    );
+}
+
+/// The comparison operator for an atomic formula.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Gt,
+    Lt,
+    Ge,
+    Le,
+}
+
+/// An STL formula is a closed, recursive syntax tree. The variants cover atomic
+/// comparisons, the boolean connectives (negation, conjunction, disjunction), and
+/// the bounded temporal operators (always, eventually). Implication is a derived
+/// operator built from negation and disjunction (see [`implies`]).
+///
+/// Recursive variants box their children so the enum has a finite size.
+#[derive(Clone, Debug)]
+pub enum Formula {
+    /// `channel op bound`, e.g. `speed > 60`.
+    Atom { channel: String, op: Op, bound: f64 },
+    /// Logical negation of a subformula.
+    Not(Box<Formula>),
+    /// Conjunction: satisfied iff every child is satisfied.
+    And(Vec<Formula>),
+    /// Disjunction: satisfied iff at least one child is satisfied.
+    Or(Vec<Formula>),
+    /// `always` over the relative window `[a, b]`: the subformula must hold at
+    /// every sample time in the window.
+    Always {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+    /// `eventually` over the relative window `[a, b]`: the subformula must hold at
+    /// some sample time in the window.
+    Eventually {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+}
+/// `p -> q` is equivalent to `!p || q`.
+pub fn implies(p: Formula, q: Formula) -> Formula {
+    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+}
+fn lt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Lt,
+        bound,
+    }
+}
+fn ready() -> Formula {
+    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+}
+#[test]
+fn shape() {
+    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+}
+
+impl Formula {
+    /// The robustness of a formula at time `t` is a real number indicating how
+    /// strongly the formula is satisfied or violated there. Positive means
+    /// satisfied, negative means violated, and the magnitude is the margin.
+    ///
+    /// - **Atom**: signed distance of the signal value to the threshold. A missing
+    ///   channel or sample yields `-inf` (definitively violated).
+    /// - **Not**: negation of the child's robustness.
+    /// - **And**: minimum over the children (weakest link).
+    /// - **Or**: maximum over the children (strongest witness).
+    /// - **Always**: minimum of the subformula over the sample times in the window;
+    ///   `+inf` if the window is empty (vacuously satisfied).
+    /// - **Eventually**: maximum of the subformula over the sample times in the
+    ///   window; `-inf` if the window is empty.
+    pub fn robustness(&self, tr: &Trace, t: DateTime<Utc>) -> f64 {
         match self {
-            Altimeter => "alt_baro",
-            Variometer => "baro_rate",
-            Gps => "gs",
+            Formula::Atom { channel, op, bound } => {
+                let Some(sig) = tr.0.get(channel) else {
+                    return f64::NEG_INFINITY;
+                };
+                let Some(v) = sig.at(t) else {
+                    return f64::NEG_INFINITY;
+                };
+                match op {
+                    Op::Gt | Op::Ge => v - bound,
+                    Op::Lt | Op::Le => bound - v,
+                }
+            }
+            Formula::Not(f) => -f.robustness(tr, t),
+            Formula::And(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::INFINITY, f64::min),
+            Formula::Or(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::NEG_INFINITY, f64::max),
+            Formula::Always { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::INFINITY, f64::min)
+            }
+            Formula::Eventually { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::NEG_INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            }
         }
     }
 }
-#[derive(Debug, Clone, Copy)]
-struct Sample {
-    at: Timestamp,
-    value: f64,
-}
-#[derive(Debug, Clone, Copy)]
-enum Message {
-    Observe(Source, Sample),
-    Evaluate(Timestamp),
-}
-use Message::*;
-fn reading(source: Source, at: Timestamp, value: f64) -> Message {
-    Observe(source, Sample { at, value })
+/// Evaluates the robustness of the formula at all sample times in the trace, and returns a signal of the robustness
+/// values at those times.
+pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Signal {
+    let samples = times
+        .iter()
+        .map(|&t| Sample {
+            t,
+            v: spec.robustness(tr, t),
+        })
+        .collect();
+    Signal(samples)
 }
 #[test]
-fn source_binding() {
-    assert_eq!(Altimeter.channel(), "alt_baro");
-    assert_eq!(Variometer.channel(), "baro_rate");
-    assert_eq!(Gps.channel(), "gs");
+fn margins() {
+    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
+    assert_eq!(r.at(sec(3)), Some(-3.));
+    assert_eq!(r.at(sec(4)), Some(1.));
 }
 
-// 01 — Independent histories and discrete-time STL
-const LOOKBACK: u64 = 10;
-const LIMIT: usize = LOOKBACK as usize + 2;
-#[derive(Debug, PartialEq, Eq)]
-enum InputError {
-    Late,
-    OutOfOrder,
-    Full,
-    NonFinite,
+#[derive(Clone, Copy)]
+enum Message {
+    Observe(&'static str, Sample),
+    Evaluate(DateTime<Utc>),
 }
-#[derive(Default)]
-struct History {
-    signals: BTreeMap<Name, VecDeque<Sample>>,
-    closed: Option<Timestamp>,
+use Message::*;
+fn obs(key: &'static str, n: i64, v: f64) -> Message {
+    Observe(key, sample(n, v))
 }
+fn tick(n: i64) -> Message {
+    Evaluate(sec(n))
+}
+#[test]
+fn separate() {
+    assert!(matches!(obs(SPEED,4,0.),Observe("speed",s) if s.t==sec(4)));
+    assert!(matches!(tick(3),Evaluate(t) if t==sec(3)));
+}
+
+use std::collections::VecDeque;
+type Time = DateTime<Utc>;
 #[derive(Debug, PartialEq)]
-enum Reading {
-    Missing,
-    Stale,
-    Fresh(f64),
+enum Error {
+    Late,
+    Order,
+    Full,
+    Invalid,
 }
-impl History {
-    fn accept(&mut self, source: Source, s: Sample) -> Result<(), InputError> {
-        if !s.value.is_finite() {
-            return Err(InputError::NonFinite);
+struct Feed {
+    queues: HashMap<String, VecDeque<Sample>>,
+    closed: Option<Time>,
+    back: Duration,
+    cap: usize,
+}
+impl Feed {
+    fn new(back: Duration, cap: usize) -> Self {
+        assert!(back >= Duration::zero() && cap > 0);
+        Self {
+            queues: HashMap::new(),
+            closed: None,
+            back,
+            cap,
         }
-        if self.closed.is_some_and(|t| s.at <= t) {
-            return Err(InputError::Late);
+    }
+    fn push(&mut self, key: &str, s: Sample) -> Result<(), Error> {
+        if !s.v.is_finite() {
+            return Err(Error::Invalid);
         }
-        let q = self.signals.entry(source.channel()).or_default();
-        if q.back().is_some_and(|prev| s.at <= prev.at) {
-            return Err(InputError::OutOfOrder);
+        if self.closed.is_some_and(|t| s.t <= t) {
+            return Err(Error::Late);
         }
-        if q.len() >= LIMIT {
-            return Err(InputError::Full);
+        let q = self.queues.entry(key.into()).or_default();
+        if q.back().is_some_and(|x| s.t <= x.t) {
+            return Err(Error::Order);
+        }
+        if q.len() >= self.cap {
+            return Err(Error::Full);
         }
         q.push_back(s);
         Ok(())
     }
-    fn close(&mut self, t: Timestamp) -> Result<(), InputError> {
+    fn close(&mut self, t: Time) -> Result<Trace, Error> {
         if self.closed.is_some_and(|last| t <= last) {
-            return Err(InputError::Late);
-        }
-        let lo = t.saturating_sub(LOOKBACK);
-        for q in self.signals.values_mut() {
-            while q.get(1).is_some_and(|next| next.at <= lo) {
-                q.pop_front();
-            }
+            return Err(Error::Late);
         }
         self.closed = Some(t);
-        Ok(())
-    }
-    fn at(&self, key: Name, t: Timestamp) -> Reading {
-        let Some(s) = self
-            .signals
-            .get(key)
-            .and_then(|q| q.iter().rev().find(|s| s.at <= t))
-        else {
-            return Reading::Missing;
-        };
-        let max_age = match key {
-            "gs" => 10,
-            "alt_baro" | "baro_rate" => 8,
-            _ => return Reading::Fresh(s.value),
-        };
-        if t - s.at > max_age {
-            Reading::Stale
-        } else {
-            Reading::Fresh(s.value)
+        let mut tr = Trace(HashMap::new());
+        for (key, q) in &mut self.queues {
+            while q.get(1).is_some_and(|s| s.t <= t - self.back) {
+                q.pop_front();
+            }
+            tr.0.insert(
+                key.clone(),
+                Signal(q.iter().take_while(|s| s.t <= t).copied().collect()),
+            );
         }
-    }
-    fn get(&self, t: Timestamp, key: Name) -> Option<f64> {
-        match self.at(key, t) {
-            Reading::Fresh(v) => Some(v),
-            _ => None,
-        }
+        Ok(tr)
     }
 }
 #[test]
-fn separate_rings() -> Result<(), InputError> {
-    let mut h = History::default();
-    h.accept(Gps, Sample { at: 4, value: 30. })?;
-    h.accept(Altimeter, Sample { at: 2, value: 0. })?;
-    assert_eq!(h.at("gs", 3), Reading::Missing);
-    assert_eq!(h.at("alt_baro", 10), Reading::Fresh(0.));
-    assert_eq!(h.at("alt_baro", 11), Reading::Stale);
-    h.close(3)?;
-    assert_eq!(
-        h.accept(Variometer, Sample { at: 3, value: 1. }),
-        Err(InputError::Late)
-    );
-    assert_eq!(
-        h.accept(Gps, Sample { at: 4, value: 50. }),
-        Err(InputError::OutOfOrder)
-    );
-    assert_eq!(h.close(3), Err(InputError::Late));
-    Ok(())
+fn bounded() {
+    let mut f = Feed::new(Duration::seconds(1), 2);
+    f.push(SPEED, sample(1, 4.)).unwrap();
+    f.push(SPEED, sample(4, 0.)).unwrap();
+    assert_eq!(f.push(SPEED, sample(5, 1.)), Err(Error::Full));
+    assert_eq!(f.close(sec(3)).unwrap().0[SPEED].at(sec(3)), Some(4.));
+    assert_eq!(f.push(DIST, sample(3, 1.)), Err(Error::Late));
+    f.close(sec(5)).unwrap();
+    assert_eq!(f.queues[SPEED].len(), 1);
 }
-#[derive(Clone, Copy)]
-enum Op {
-    Gt,
-    Ge,
-    Lt,
-    Le,
-    Eq,
-}
-use Op::*;
-#[derive(Clone)]
-enum Formula {
-    Atom(Name, Op, f64),
-    #[cfg_attr(not(test), allow(dead_code))]
-    Not(Box<Formula>),
-    And(Vec<Formula>),
-    Or(Vec<Formula>),
-    Implies(Box<Formula>, Box<Formula>),
-    Historically(u64, Box<Formula>),
-    #[cfg_attr(not(test), allow(dead_code))]
-    Once(u64, Box<Formula>),
-}
-use Formula::*;
-fn past(seconds: u64, f: Formula) -> Formula {
-    Historically(seconds, Box::new(f))
-}
-fn eval_at(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> Option<f64> {
-    let eval = |x: &Formula| eval_at(x, h, t, epoch);
-    let inf = f64::INFINITY;
-    Some(match f {
-        Atom(key, op, k) => {
-            let d = h.get(t, key)? - k;
-            match op {
-                Gt | Ge => d,
-                Lt | Le => -d,
-                Eq if d.abs() < 1e-6 => inf,
-                Eq => -inf,
-            }
-        }
-        Not(x) => -eval(x)?,
-        Implies(a, b) => (-eval(a)?).max(eval(b)?),
-        And(xs) => xs.iter().try_fold(inf, |v, x| Some(v.min(eval(x)?)))?,
-        Or(xs) => xs.iter().try_fold(-inf, |v, x| Some(v.max(eval(x)?)))?,
-        Historically(w, x) | Once(w, x) => {
-            let lo = t.checked_sub(*w)?;
-            if lo < epoch {
-                return None;
-            }
-            let mut v = if matches!(f, Historically(..)) {
-                inf
-            } else {
-                -inf
-            };
-            for instant in lo..=t {
-                let r = eval_at(x, h, instant, epoch)?;
-                v = if matches!(f, Historically(..)) {
-                    v.min(r)
-                } else {
-                    v.max(r)
-                };
-            }
-            v
-        }
-    })
-}
-#[test]
-fn held_boundary() -> Result<(), InputError> {
-    let mut h = History::default();
-    for (at, value) in [(0, 50.), (2, 25.)] {
-        h.accept(Gps, Sample { at, value })?;
+fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
+    let s = tr.0.get(key)?;
+    let last = s.0.iter().rev().find(|x| x.t <= t)?;
+    let age = Duration::seconds(if key == "gs" { 10 } else { 8 });
+    if t - last.t > age {
+        return None;
     }
-    let slow = Atom("gs", Lt, 45.);
-    let rule = past(3, slow.clone());
-    assert_eq!(eval_at(&rule, &h, 4, 0), Some(-5.));
-    assert_eq!(eval_at(&rule, &h, 4, 2), None);
-    assert_eq!(eval_at(&rule, &h, 5, 2), Some(20.));
-    assert_eq!(eval_at(&Once(3, Box::new(slow)), &h, 4, 0), Some(20.));
-    assert_eq!(
-        eval_at(&Not(Box::new(Atom("missing", Eq, 1.))), &h, 4, 0),
-        None
-    );
-    h.accept(Gps, Sample { at: 14, value: 20. })?;
-    assert_eq!(eval_at(&rule, &h, 14, 0), None);
-    Ok(())
+    s.at(t)
+}
+fn point(f: &Formula, tr: &Trace, t: Time) -> Option<f64> {
+    use Formula::*;
+    fn known(f: &Formula, tr: &Trace, t: Time) -> bool {
+        match f {
+            Atom { channel, .. } => fresh(tr, channel, t).is_some(),
+            Not(x) => known(x, tr, t),
+            And(xs) | Or(xs) => xs.iter().all(|x| known(x, tr, t)),
+            Always { .. } | Eventually { .. } => false,
+        }
+    }
+    known(f, tr, t).then(|| f.robustness(tr, t))
+}
+fn gt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Gt,
+        bound,
+    }
+}
+fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Option<f64> {
+    if span < Duration::zero() {
+        return None;
+    }
+    let lo = now - span;
+    if lo < since {
+        return None;
+    }
+    let mut r = point(f, tr, lo)?;
+    for t in tr.sample_times_in_window(lo, now) {
+        if t > lo {
+            r = r.min(point(f, tr, t - Duration::nanoseconds(1))?);
+        }
+        r = r.min(point(f, tr, t)?);
+    }
+    Some(r.min(point(f, tr, now)?))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
-enum FlightPhase {
-    #[default]
-    Unknown = -1,
+const ALT: &str = "alt_baro";
+const RATE: &str = "baro_rate";
+const GS: &str = "gs";
+fn departure() -> Trace {
+    Trace(HashMap::from([
+        (ALT.into(), Signal(vec![sample(10, 120.)])),
+        (RATE.into(), Signal(vec![sample(10, 1200.)])),
+        (GS.into(), Signal(vec![sample(11, 150.)])),
+    ]))
+}
+#[test]
+fn gps() {
+    assert_eq!(fresh(&departure(), GS, sec(13)), Some(150.));
+    assert_eq!(fresh(&departure(), GS, sec(22)), None);
+}
+
+#[derive(Debug, Copy, Clone, PartialEq)]
+enum Phase {
     Surface,
     DepartureClimb,
     EnrouteClimb,
@@ -263,892 +404,238 @@ enum FlightPhase {
     EnrouteDescent,
     TerminalApproach,
 }
-use FlightPhase::*;
-impl FlightPhase {
-    const RIBBON: [Self; 6] = [
-        Surface,
-        DepartureClimb,
-        EnrouteClimb,
-        Cruise,
-        EnrouteDescent,
-        TerminalApproach,
-    ];
-    fn id(self) -> f64 {
-        self as i8 as f64
-    }
-}
-fn phase_guard(p: FlightPhase) -> Formula {
-    let alt = |op, k| Atom("alt_baro", op, k);
-    let vertical = |op, k| Atom("baro_rate", op, k);
-    let airborne = Or(vec![alt(Ge, 50.), Atom("gs", Ge, 45.)]);
+use Phase::*;
+fn guard(p: Phase) -> Formula {
+    use Formula::And;
     And(match p {
-        Surface => vec![alt(Lt, 50.), Atom("gs", Lt, 45.)],
-        DepartureClimb => vec![airborne, alt(Lt, 10000.), vertical(Gt, 250.)],
-        EnrouteClimb => vec![alt(Ge, 10000.), vertical(Gt, 250.)],
-        Cruise => vec![alt(Ge, 10000.), vertical(Ge, -250.), vertical(Le, 250.)],
-        EnrouteDescent => vec![alt(Ge, 10000.), vertical(Lt, -250.)],
-        TerminalApproach => vec![airborne, alt(Lt, 10000.), vertical(Le, 250.)],
-        Unknown => return Or(vec![]),
+        Surface => vec![lt(ALT, 50.), lt(GS, 45.)],
+        DepartureClimb => vec![gt(ALT, 50.), lt(ALT, 10000.), gt(RATE, 250.)],
+        EnrouteClimb => vec![gt(ALT, 10000.), gt(RATE, 250.)],
+        Cruise => vec![gt(ALT, 10000.), gt(RATE, -250.), lt(RATE, 250.)],
+        EnrouteDescent => vec![gt(ALT, 10000.), lt(RATE, -250.)],
+        TerminalApproach => vec![gt(ALT, 50.), lt(ALT, 10000.), lt(RATE, 250.)],
     })
 }
-fn classify_phase(h: &History, t: Timestamp) -> FlightPhase {
-    let mut tie = Unknown;
-    for p in [
-        Cruise,
-        EnrouteClimb,
-        EnrouteDescent,
-        TerminalApproach,
-        DepartureClimb,
-        Surface,
-    ] {
-        if let Some(r) = eval_at(&phase_guard(p), h, t, t) {
-            if r > 0. {
-                return p;
+#[test]
+fn candidate() {
+    assert!(point(&guard(DepartureClimb), &departure(), sec(13)).unwrap() > 0.);
+}
+
+mod route {
+    use super::Phase;
+    pub struct State<P>(P);
+    pub trait To<Q> {}
+    impl<P> State<P> {
+        fn go<Q>(self, q: Q) -> State<Q>
+        where
+            P: To<Q>,
+        {
+            State(q)
+        }
+    }
+    struct Surface;
+    struct DepartureClimb;
+    struct EnrouteClimb;
+    struct Cruise;
+    struct EnrouteDescent;
+    struct TerminalApproach;
+    impl To<DepartureClimb> for Surface {}
+    impl To<EnrouteClimb> for DepartureClimb {}
+    impl To<Cruise> for EnrouteClimb {}
+    impl To<EnrouteDescent> for Cruise {}
+    impl To<TerminalApproach> for EnrouteDescent {}
+    impl To<DepartureClimb> for TerminalApproach {}
+    impl To<Surface> for TerminalApproach {}
+    impl To<TerminalApproach> for DepartureClimb {}
+    pub struct Flight(Node);
+    enum Node {
+        Surface(State<Surface>),
+        DepartureClimb(State<DepartureClimb>),
+        EnrouteClimb(State<EnrouteClimb>),
+        Cruise(State<Cruise>),
+        EnrouteDescent(State<EnrouteDescent>),
+        TerminalApproach(State<TerminalApproach>),
+    }
+    impl Flight {
+        pub fn new() -> Self {
+            Self(Node::Surface(State(Surface)))
+        }
+        pub fn phase(&self) -> Phase {
+            match &self.0 {
+                Node::Surface(_) => Phase::Surface,
+                Node::DepartureClimb(_) => Phase::DepartureClimb,
+                Node::EnrouteClimb(_) => Phase::EnrouteClimb,
+                Node::Cruise(_) => Phase::Cruise,
+                Node::EnrouteDescent(_) => Phase::EnrouteDescent,
+                Node::TerminalApproach(_) => Phase::TerminalApproach,
             }
-            if r == 0. && tie == Unknown {
-                tie = p
-            }
+        }
+        pub fn advance(self, ok: impl Fn(Phase) -> bool) -> Self {
+            Self(match self.0 {
+                Node::Surface(s) if ok(Phase::DepartureClimb) => {
+                    Node::DepartureClimb(s.go(DepartureClimb))
+                }
+                Node::DepartureClimb(s) if ok(Phase::EnrouteClimb) => {
+                    Node::EnrouteClimb(s.go(EnrouteClimb))
+                }
+                Node::EnrouteClimb(s) if ok(Phase::Cruise) => Node::Cruise(s.go(Cruise)),
+                Node::Cruise(s) if ok(Phase::EnrouteDescent) => {
+                    Node::EnrouteDescent(s.go(EnrouteDescent))
+                }
+                Node::EnrouteDescent(s) if ok(Phase::TerminalApproach) => {
+                    Node::TerminalApproach(s.go(TerminalApproach))
+                }
+                Node::TerminalApproach(s) if ok(Phase::DepartureClimb) => {
+                    Node::DepartureClimb(s.go(DepartureClimb))
+                }
+                Node::TerminalApproach(s) if ok(Phase::Surface) => Node::Surface(s.go(Surface)),
+                Node::DepartureClimb(s) if ok(Phase::TerminalApproach) => {
+                    Node::TerminalApproach(s.go(TerminalApproach))
+                }
+                other => other,
+            })
         }
     }
-    tie
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TransitionKind {
-    Nominal,
-    GoAround,
-    StepClimb,
-    AnomalousJump,
+use route::Flight;
+#[test]
+fn edge() {
+    assert_eq!(Flight::new().advance(|_| true).phase(), DepartureClimb);
+    assert_eq!(Flight::new().advance(|p| p == Cruise).phase(), Surface);
 }
-use TransitionKind::*;
-fn classify_transition(a: FlightPhase, b: FlightPhase) -> TransitionKind {
-    match (a, b) {
-        (TerminalApproach, DepartureClimb) => GoAround,
-        (EnrouteDescent, EnrouteClimb | Cruise) => StepClimb,
-        (Unknown, _)
-        | (_, Unknown)
-        | (Surface, DepartureClimb | TerminalApproach)
-        | (DepartureClimb, EnrouteClimb | Cruise | TerminalApproach)
-        | (EnrouteClimb, Cruise | DepartureClimb | EnrouteDescent)
-        | (Cruise, EnrouteDescent | EnrouteClimb)
-        | (EnrouteDescent, TerminalApproach)
-        | (TerminalApproach, Surface | EnrouteDescent) => Nominal,
-        _ => AnomalousJump,
+
+fn decide(f: Flight, tr: &Trace, t: Time, entry: &mut Time) -> Flight {
+    let before = f.phase();
+    let next =
+        f.advance(|p| held(&guard(p), tr, t, Duration::seconds(3), *entry).is_some_and(|r| r > 0.));
+    if next.phase() != before {
+        *entry = t;
     }
-}
-#[derive(Default)]
-struct Core {
-    handoff: Option<PolicyHandoff>,
-    waiting: bool,
-    history: History,
-    start: Option<Timestamp>,
-    entered: Option<Timestamp>,
-    previous: Option<FlightPhase>,
-    pending: Option<FlightPhase>,
-    transitions: Vec<(Timestamp, FlightPhase, FlightPhase, TransitionKind, f64)>,
-}
-impl Core {
-    fn candidate(&mut self) -> FlightPhase {
-        let t = self.now();
-        self.start.get_or_insert(t);
-        self.pending = None;
-        self.waiting = false;
-        self.handoff = None;
-        let target = classify_phase(&self.history, t);
-        self.waiting = target == Unknown;
-        target
-    }
-    fn now(&self) -> Timestamp {
-        self.history.closed.expect("evaluate closes time first")
-    }
-    fn enter(&mut self, from: FlightPhase, to: FlightPhase, rho: f64) {
-        let t = self.now();
-        self.entered = Some(t);
-        if from != Unknown {
-            self.handoff = Some(compute_policy_handoff(from, to, &standing()));
-            self.previous = Some(from);
-            self.transitions
-                .push((t, from, to, classify_transition(from, to), rho));
-        }
-    }
-    fn stamp(&mut self, p: FlightPhase) {
-        let at = self.now();
-        for (name, value) in [
-            ("flight_phase_id", p.id()),
-            (
-                "flight_phase_prev_id",
-                self.previous.unwrap_or(Unknown).id(),
-            ),
-        ] {
-            self.history
-                .signals
-                .entry(name)
-                .or_default()
-                .push_back(Sample { at, value });
-        }
-    }
+    next
 }
 #[test]
-fn boundaries_and_edges() {
-    for (alt, r, gs, p) in [
-        (10000., 250., 200., Cruise),
-        (10000., 251., 200., EnrouteClimb),
-        (50., 0., 40., TerminalApproach),
-    ] {
-        let mut h = History::default();
-        for (source, value) in [(Gps, gs), (Altimeter, alt), (Variometer, r)] {
-            h.accept(source, Sample { at: 0, value }).unwrap();
-        }
-        assert_eq!(classify_phase(&h, 0), p);
-    }
-    let mut counts = [0; 4];
-    for a in FlightPhase::RIBBON {
-        for b in FlightPhase::RIBBON {
-            if a != b {
-                counts[classify_transition(a, b) as usize] += 1;
-            }
-        }
-    }
-    assert_eq!(counts, [13, 1, 2, 14]);
+fn timer() {
+    let mut e = sec(0);
+    let f = decide(Flight::new(), &departure(), sec(11), &mut e);
+    assert_eq!(f.phase(), Surface);
+    assert_eq!(
+        decide(f, &departure(), sec(13), &mut e).phase(),
+        DepartureClimb
+    );
+    assert_eq!(e, sec(13));
 }
-mod typed {
-    use super::*;
-    use std::{
-        marker::PhantomData,
-        ops::ControlFlow::{self, Break, Continue},
+
+fn policy(p: Phase, tr: &Trace, t: Time) -> (Option<f64>, Option<f64>) {
+    let cap = match p {
+        Surface => 45.,
+        DepartureClimb | TerminalApproach => 250.,
+        _ => 500.,
     };
-    mod sealed {
-        pub trait Sealed {}
-    }
-    pub(super) trait PhaseState: sealed::Sealed {
-        const ID: FlightPhase;
-    }
-    pub(super) trait CanTransitionTo<N: PhaseState>: PhaseState {
-        const KIND: TransitionKind;
-    }
-    pub(super) struct Monitor<S: PhaseState> {
-        core: Core,
-        state: PhantomData<S>,
-    }
-    // The proof owns the source so it cannot be used with a different flight.
-    pub(super) struct GuardProof<S: PhaseState, N: PhaseState> {
-        source: Monitor<S>,
-        rho: f64,
-        target: PhantomData<N>,
-    }
-    impl<S: PhaseState> Monitor<S> {
-        fn wrap(core: Core) -> Self {
-            Self {
-                core,
-                state: PhantomData,
-            }
-        }
-        fn check_guard<N: PhaseState>(self, hold: u64) -> ControlFlow<Self, GuardProof<S, N>>
-        where
-            S: CanTransitionTo<N>,
-        {
-            match self.core.evidence(N::ID, hold) {
-                Some(rho) => Continue(GuardProof {
-                    source: self,
-                    rho,
-                    target: PhantomData,
-                }),
-                None => Break(self),
-            }
-        }
-        fn transition<N: PhaseState>(proof: GuardProof<S, N>) -> Monitor<N>
-        where
-            S: CanTransitionTo<N>,
-        {
-            let mut core = proof.source.core;
-            debug_assert_eq!(S::KIND, classify_transition(S::ID, N::ID));
-            core.enter(S::ID, N::ID, proof.rho);
-            Monitor::wrap(core)
-        }
-        fn anomalous_jump_to<N: PhaseState>(mut self, rho: f64) -> Monitor<N> {
-            assert_eq!(classify_transition(S::ID, N::ID), AnomalousJump);
-            self.core.enter(S::ID, N::ID, rho);
-            Monitor::wrap(self.core)
-        }
-    }
-    impl Monitor<TerminalApproach> {
-        fn go_around(
-            proof: GuardProof<TerminalApproach, DepartureClimb>,
-        ) -> Monitor<DepartureClimb> {
-            Self::transition(proof)
-        }
-    }
-    macro_rules! phases {
-        ($($p:ident),+) => {
-            $(
-                pub(super) struct $p;
-                impl sealed::Sealed for $p {}
-                impl PhaseState for $p { const ID: FlightPhase = FlightPhase::$p; }
-            )+
-            pub(super) enum FlightMonitor {
-                AwaitingPhase(Core),
-                $($p(Monitor<$p>)),+
-            }
-            impl Default for FlightMonitor {
-                fn default() -> Self { Self::AwaitingPhase(Core::default()) }
-            }
-            impl FlightMonitor {
-                pub(super) fn phase(&self) -> FlightPhase {
-                    match self {
-                        Self::AwaitingPhase(_) => Unknown,
-                        $(Self::$p(_) => FlightPhase::$p),+
-                    }
-                }
-                pub(super) fn core(&self) -> &Core {
-                    match self {
-                        Self::AwaitingPhase(c) => c,
-                        $(Self::$p(m) => &m.core),+
-                    }
-                }
-                pub(super) fn core_mut(&mut self) -> &mut Core {
-                    match self {
-                        Self::AwaitingPhase(c) => c,
-                        $(Self::$p(m) => &mut m.core),+
-                    }
-                }
-                fn acquire(mut c: Core, p: FlightPhase) -> Self {
-                    c.enter(Unknown, p, 0.);
-                    match p {
-                        Unknown => unreachable!(),
-                        $(FlightPhase::$p => Self::$p(Monitor::wrap(c))),+
-                    }
-                }
-                fn jump<S: PhaseState>(m: Monitor<S>, p: FlightPhase, rho: f64) -> Self {
-                    match p {
-                        Unknown => unreachable!(),
-                        $(FlightPhase::$p => Self::$p(m.anomalous_jump_to::<$p>(rho))),+
-                    }
-                }
-            }
-        }
-    }
-    phases!(
-        Surface,
-        DepartureClimb,
-        EnrouteClimb,
-        Cruise,
-        EnrouteDescent,
-        TerminalApproach
-    );
-
-    // One edge list generates both the trait implementations and the dispatcher.
-    macro_rules! edges {
-        ($($a:ident => $b:ident : $kind:ident, $method:ident);+ $(;)?) => {
-            $(impl CanTransitionTo<$b> for $a { const KIND: TransitionKind = $kind; })+
-            impl FlightMonitor {
-                fn advance(self, p: FlightPhase, hold: u64) -> Self {
-                    match (self, p) {
-                        (Self::AwaitingPhase(c), p) => Self::acquire(c, p),
-                        $((Self::$a(m), FlightPhase::$b) => match m.check_guard::<$b>(hold) {
-                            Continue(proof) => Self::$b(Monitor::<$a>::$method(proof)),
-                            Break(m) => Self::$a(m),
-                        },)+
-                        (other, p) => other.unexpected(p, hold),
-                    }
-                }
-            }
-        }
-    }
-    edges! {
-        Surface => DepartureClimb: Nominal, transition;
-        Surface => TerminalApproach: Nominal, transition;
-        DepartureClimb => EnrouteClimb: Nominal, transition;
-        DepartureClimb => Cruise: Nominal, transition;
-        DepartureClimb => TerminalApproach: Nominal, transition;
-        EnrouteClimb => Cruise: Nominal, transition;
-        EnrouteClimb => DepartureClimb: Nominal, transition;
-        EnrouteClimb => EnrouteDescent: Nominal, transition;
-        Cruise => EnrouteDescent: Nominal, transition;
-        Cruise => EnrouteClimb: Nominal, transition;
-        EnrouteDescent => TerminalApproach: Nominal, transition;
-        TerminalApproach => Surface: Nominal, transition;
-        TerminalApproach => EnrouteDescent: Nominal, transition;
-        TerminalApproach => DepartureClimb: GoAround, go_around;
-        EnrouteDescent => EnrouteClimb: StepClimb, transition;
-        EnrouteDescent => Cruise: StepClimb, transition;
-    }
-    impl FlightMonitor {
-        fn unexpected(self, p: FlightPhase, hold: u64) -> Self {
-            let Some(rho) = self.core().evidence(p, hold) else {
-                return self;
-            };
-            match self {
-                Self::Surface(m) => Self::jump(m, p, rho),
-                Self::DepartureClimb(m) => Self::jump(m, p, rho),
-                Self::EnrouteClimb(m) => Self::jump(m, p, rho),
-                Self::Cruise(m) => Self::jump(m, p, rho),
-                Self::EnrouteDescent(m) => Self::jump(m, p, rho),
-                Self::TerminalApproach(m) => Self::jump(m, p, rho),
-                Self::AwaitingPhase(_) => unreachable!(),
-            }
-        }
-        pub(super) fn step(mut self, hold: u64) -> Self {
-            let target = self.core_mut().candidate();
-            if target != Unknown && target != self.phase() {
-                self = self.advance(target, hold);
-                if self.phase() != target {
-                    self.core_mut().pending = Some(target);
-                }
-            }
-            let p = self.phase();
-            self.core_mut().stamp(p);
-            self
-        }
-    }
-}
-use typed::FlightMonitor;
-type Machine = FlightMonitor;
-impl Machine {
-    fn advance_closed(self, hold: u64) -> Self {
-        self.step(hold)
-    }
-    fn view(&self) -> (FlightPhase, &Core) {
-        (self.phase(), self.core())
-    }
-}
-impl Machine {
-    fn observe(&mut self, source: Source, s: Sample) -> Result<(), InputError> {
-        self.core_mut().history.accept(source, s)
-    }
-    fn evaluate(&mut self, t: Timestamp, hold: u64) -> Result<(), InputError> {
-        // Validate before moving a typed monitor out of the caller.
-        self.core_mut().history.close(t)?;
-        let current = std::mem::take(self);
-        *self = current.advance_closed(hold);
-        Ok(())
-    }
+    (
+        point(&lt(GS, cap), tr, t),
+        held(&lt(GS, 500.), tr, t, Duration::seconds(10), sec(0)),
+    )
 }
 #[test]
-fn instant() -> Result<(), InputError> {
-    let mut m = Machine::default();
-    m.observe(Gps, Sample { at: 0, value: 15. })?;
-    m.observe(Altimeter, Sample { at: 0, value: 0. })?;
-    m.evaluate(0, 0)?;
-    assert_eq!(m.view().0, Surface);
-    m.observe(Variometer, Sample { at: 5, value: 900. })?;
-    m.observe(Altimeter, Sample { at: 4, value: 120. })?;
-    assert_eq!(m.view().0, Surface);
-    m.evaluate(5, 0)?;
-    let (p, c) = m.view();
-    assert_eq!(p, DepartureClimb);
-    assert_eq!(c.transitions.len(), 1);
-    assert_eq!(c.history.get(5, "flight_phase_prev_id"), Some(0.));
-    assert_eq!(c.history.get(5, "flight_phase_id"), Some(1.));
-    assert_eq!(m.evaluate(5, 0), Err(InputError::Late));
-    assert_eq!(m.view().0, DepartureClimb);
-    Ok(())
-}
-
-impl Core {
-    fn evidence(&self, target: FlightPhase, hold: u64) -> Option<f64> {
-        let t = self.now();
-        let guard = phase_guard(target);
-        let Some(epoch) = self.entered else {
-            return eval_at(&guard, &self.history, t, t);
-        };
-        eval_at(&past(hold, guard), &self.history, t, epoch).filter(|r| *r >= 0.)
-    }
-}
-#[test]
-fn timer_confirms_departure() -> Result<(), InputError> {
-    let mut m = Machine::default();
-    for msg in [
-        reading(Gps, 0, 20.),
-        reading(Altimeter, 0, 0.),
-        Evaluate(0),
-        reading(Variometer, 1, 700.),
-        reading(Altimeter, 1, 100.),
-        Evaluate(1),
-        reading(Variometer, 2, 0.),
-        reading(Altimeter, 2, 0.),
-        Evaluate(2),
-        reading(Gps, 5, 135.),
-        reading(Altimeter, 4, 120.),
-        reading(Variometer, 5, 1200.),
-        Evaluate(5),
-        Evaluate(7),
-        Evaluate(8),
-        Evaluate(19),
-    ] {
-        match msg {
-            Observe(src, s) => m.observe(src, s)?,
-            Evaluate(t) => {
-                m.evaluate(t, 3)?;
-                let (p, c) = m.view();
-                assert_eq!(p, if t < 8 { Surface } else { DepartureClimb });
-                assert_eq!(c.pending.is_some(), matches!(t, 1 | 5 | 7));
-                assert_eq!(c.waiting, t == 19);
-            }
-        }
-    }
-    assert_eq!(m.view().1.transitions.len(), 1);
-    Ok(())
-}
-
-type Rules = Vec<(Name, Formula)>;
-fn range(low: f64, high: f64) -> Formula {
-    And(vec![
-        Atom("baro_rate", Gt, low),
-        Atom("baro_rate", Lt, high),
-    ])
-}
-fn sessions(p: FlightPhase) -> Rules {
-    match p {
-        Unknown => vec![],
-        Surface => vec![("phase-taxi-speed", past(6, Atom("gs", Lt, 45.)))],
-        DepartureClimb => vec![
-            ("phase-dep-climb-rate", past(8, Atom("baro_rate", Gt, 200.))),
-            ("phase-dep-speed-cap", past(8, Atom("gs", Lt, 250.))),
-        ],
-        EnrouteClimb => vec![("phase-enroute-climb-rate", past(8, range(100., 4500.)))],
-        Cruise => vec![("phase-cruise-level-hold", past(10, range(-400., 400.)))],
-        EnrouteDescent => vec![("phase-enroute-descent-rate", past(8, range(-3500., -100.)))],
-        TerminalApproach => vec![
-            ("phase-terminal-speed-cap", past(8, Atom("gs", Lt, 250.))),
-            (
-                "phase-terminal-descent-rate",
-                past(8, Atom("baro_rate", Gt, -2500.)),
-            ),
-        ],
-    }
-}
-fn when(a: Formula, b: Formula) -> Formula {
-    Implies(Box::new(a), Box::new(b))
-}
-fn is_phase(p: FlightPhase) -> Formula {
-    Atom("flight_phase_id", Eq, p.id())
-}
-fn standing() -> Rules {
-    vec![
-        ("vertical-rate-envelope", past(10, range(-4000., 4000.))),
-        (
-            "terminal-speed-cap",
-            past(10, when(Atom("alt_baro", Lt, 10000.), Atom("gs", Lt, 250.))),
-        ),
-        (
-            "phase-climb-positive-rate",
-            past(
-                6,
-                when(is_phase(DepartureClimb), Atom("baro_rate", Gt, 200.)),
-            ),
-        ),
-        (
-            "phase-approach-speed-envelope",
-            past(8, when(is_phase(TerminalApproach), Atom("gs", Lt, 220.))),
-        ),
-    ]
-}
-#[derive(Debug, PartialEq)]
-enum RuleGate {
-    Always,
-    Conditional,
-    Phases(Vec<FlightPhase>),
-}
-use RuleGate::*;
-fn required_phases(f: &Formula) -> Option<Vec<FlightPhase>> {
-    match f {
-        Atom("flight_phase_id", Eq, k) => Some(
-            FlightPhase::RIBBON
-                .into_iter()
-                .filter(|p| (p.id() - k).abs() < 1e-6)
-                .collect(),
-        ),
-        Historically(_, x) => required_phases(x),
-        And(xs) => xs.iter().filter_map(required_phases).reduce(|mut a, b| {
-            a.retain(|p| b.contains(p));
-            a
-        }),
-        Or(xs) => {
-            let mut ps = vec![];
-            for x in xs {
-                ps.extend(required_phases(x)?);
-            }
-            ps.sort();
-            ps.dedup();
-            Some(ps)
-        }
-        _ => None,
-    }
-}
-fn rule_gate_of(f: &Formula) -> RuleGate {
-    match f {
-        Historically(_, x) => rule_gate_of(x),
-        Implies(a, _) => required_phases(a).map_or(Conditional, Phases),
-        And(xs) => {
-            let mut ps = vec![];
-            let mut conditional = false;
-            for x in xs {
-                match rule_gate_of(x) {
-                    Always => return Always,
-                    Conditional => conditional = true,
-                    Phases(v) => ps.extend(v),
-                }
-            }
-            if conditional {
-                Conditional
-            } else if xs.is_empty() {
-                Always
-            } else {
-                ps.sort();
-                ps.dedup();
-                Phases(ps)
-            }
-        }
-        _ => Always,
-    }
-}
-struct PhasePolicySet {
-    ids: Vec<Name>,
-    always_on_standing: usize,
-}
-fn policies(p: FlightPhase, rules: &Rules, enabled: bool) -> PhasePolicySet {
-    let mut ids = Vec::new();
-    if enabled {
-        ids.extend(sessions(p).into_iter().map(|r| r.0));
-    }
-    let mut always_on_standing = 0;
-    for (id, f) in rules {
-        match rule_gate_of(f) {
-            Phases(v) => {
-                if v.contains(&p) {
-                    ids.push(*id)
-                }
-            }
-            _ => always_on_standing += 1,
-        }
-    }
-    PhasePolicySet {
-        ids,
-        always_on_standing,
-    }
-}
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum RuleEval {
-    Paused,
-    WarmingUp,
-    Unavailable,
-    Satisfied(f64),
-    Violated(f64),
-}
-use RuleEval::*;
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum RuleActivity {
-    Live,
-    Armed,
-    Dormant,
-}
-use RuleActivity::*;
-fn rule_activity(
-    f: &Formula,
-    v: RuleEval,
-    p: FlightPhase,
-    h: &History,
-    t: Timestamp,
-) -> RuleActivity {
-    if matches!(v, Violated(_)) {
-        return Live;
-    }
-    if matches!(rule_gate_of(f),Phases(ps) if p!=Unknown && !ps.contains(&p)) {
-        return Dormant;
-    }
-    fn inactive(f: &Formula, h: &History, t: Timestamp) -> Option<bool> {
-        match f {
-            Historically(_, x) => inactive(x, h, t),
-            Implies(a, _) => Some(eval_at(a, h, t, t).is_some_and(|r| r < 0.)),
-            And(xs) => xs
-                .iter()
-                .filter_map(|x| inactive(x, h, t))
-                .reduce(|a, b| a && b),
-            _ => None,
-        }
-    }
-    if matches!(v, Satisfied(_)) && inactive(f, h, t) == Some(true) {
-        Armed
-    } else {
-        Live
-    }
-}
-#[test]
-fn gates() {
-    let rules = standing();
+fn handoff() {
     assert_eq!(
-        FlightPhase::RIBBON.map(|p| policies(p, &rules, true).ids.len()),
-        [1, 3, 1, 1, 1, 3]
-    );
-    assert_eq!(policies(DepartureClimb, &rules, false).ids.len(), 1);
-    assert_eq!(policies(Cruise, &rules, true).always_on_standing, 2);
-    let mut m = Machine::default();
-    for (src, value) in [(Altimeter, 30000.), (Variometer, 0.), (Gps, 420.)] {
-        m.observe(src, Sample { at: 0, value }).unwrap();
-    }
-    m.evaluate(0, 0).unwrap();
-    let (p, c) = m.view();
-    let states: Vec<_> = rules
-        .iter()
-        .map(|(_, f)| rule_activity(f, Satisfied(1.), p, &c.history, 0))
-        .collect();
-    assert_eq!(states, [Live, Armed, Dormant, Dormant]);
-    assert_eq!(
-        rule_activity(&rules[2].1, Violated(-1.), p, &c.history, 0),
-        Live
-    );
-    assert_eq!(
-        rule_gate_of(&when(
-            Or(vec![is_phase(DepartureClimb), Atom("emergency", Gt, 0.5)]),
-            is_phase(Cruise)
-        )),
-        Conditional
+        policy(DepartureClimb, &departure(), sec(13)),
+        (Some(100.), None)
     );
 }
 
-#[derive(Debug, Clone)]
-struct PolicyHandoff {
-    from: FlightPhase,
-    to: FlightPhase,
-    kind: TransitionKind,
-    retired: Vec<Name>,
-    activated: Vec<Name>,
-    always_on_standing: usize,
-}
-fn compute_policy_handoff(from: FlightPhase, to: FlightPhase, rules: &Rules) -> PolicyHandoff {
-    let old = policies(from, rules, true);
-    let new = policies(to, rules, true);
-    let diff =
-        |a: &Vec<Name>, b: &Vec<Name>| a.iter().copied().filter(|id| !b.contains(id)).collect();
-    PolicyHandoff {
-        from,
-        to,
-        kind: classify_transition(from, to),
-        retired: diff(&old.ids, &new.ids),
-        activated: diff(&new.ids, &old.ids),
-        always_on_standing: new.always_on_standing,
-    }
-}
-struct StepReport {
-    waiting: bool,
-    phase: FlightPhase,
-    pending: Option<FlightPhase>,
-    handoff: Option<PolicyHandoff>,
-    checks: BTreeMap<Name, (RuleEval, RuleActivity)>,
-}
-fn assess(f: &Formula, h: &History, t: Timestamp, epoch: Timestamp) -> RuleEval {
-    match eval_at(f, h, t, epoch) {
-        None if matches!(f, Historically(w,_)|Once(w,_) if t.saturating_sub(epoch)<*w) => WarmingUp,
-        None => Unavailable,
-        Some(r) if r < 0. => Violated(r),
-        Some(r) => Satisfied(r),
-    }
-}
-#[derive(Default)]
-struct PolicyEngine {
-    machine: Machine,
-}
-impl PolicyEngine {
-    fn evaluate(&mut self, t: Timestamp) -> Result<StepReport, InputError> {
-        self.machine.evaluate(t, 3)?;
-        let (phase, c) = self.machine.view();
-        let mut checks = BTreeMap::new();
-        for (id, rule) in sessions(phase) {
-            let value = if c.waiting || c.pending.is_some() {
-                Paused
-            } else {
-                assess(&rule, &c.history, t, c.entered.unwrap())
-            };
-            checks.insert(id, (value, Live));
-        }
-        for (id, rule) in standing() {
-            let value = assess(&rule, &c.history, t, c.start.unwrap());
-            checks.insert(
-                id,
-                (value, rule_activity(&rule, value, phase, &c.history, t)),
-            );
-        }
-        Ok(StepReport {
-            waiting: c.waiting,
-            phase,
-            pending: c.pending,
-            handoff: c.handoff.clone(),
-            checks,
-        })
-    }
-}
-#[test]
-fn shared_rule_survives() {
-    let mut rules = standing();
-    rules.push((
-        "shared",
-        when(
-            Or(vec![is_phase(DepartureClimb), is_phase(TerminalApproach)]),
-            Atom("gs", Lt, 230.),
-        ),
-    ));
-    assert!(
-        policies(DepartureClimb, &rules, true)
-            .ids
-            .contains(&"shared")
-    );
-    let d = compute_policy_handoff(DepartureClimb, TerminalApproach, &rules);
-    assert_eq!(
-        d.retired,
-        [
-            "phase-dep-climb-rate",
-            "phase-dep-speed-cap",
-            "phase-climb-positive-rate"
-        ]
-    );
-    assert_eq!(
-        d.activated,
-        [
-            "phase-terminal-speed-cap",
-            "phase-terminal-descent-rate",
-            "phase-approach-speed-envelope"
-        ]
-    );
-}
 fn flight() -> Vec<Message> {
     vec![
-        reading(Gps, 0, 20.),
-        reading(Altimeter, 0, 0.),
-        reading(Variometer, 0, 0.),
-        Evaluate(0),
-        reading(Gps, 6, 25.),
-        reading(Altimeter, 5, 0.),
-        reading(Variometer, 6, 0.),
-        Evaluate(6),
-        reading(Variometer, 10, 1200.),
-        reading(Altimeter, 10, 120.),
-        reading(Gps, 10, 135.),
-        Evaluate(10),
-        reading(Gps, 11, 150.),
-        Evaluate(11),
-        Evaluate(13),
-        reading(Altimeter, 18, 4000.),
-        reading(Variometer, 17, 1200.),
-        reading(Gps, 20, 210.),
-        Evaluate(21),
-        reading(Gps, 22, 265.),
-        Evaluate(22),
-        reading(Altimeter, 23, 10200.),
-        reading(Variometer, 23, 1000.),
-        Evaluate(23),
-        Evaluate(26),
-        reading(Gps, 29, 420.),
-        reading(Altimeter, 30, 30000.),
-        reading(Variometer, 30, 0.),
-        Evaluate(30),
-        Evaluate(33),
-        reading(Altimeter, 37, 25000.),
-        reading(Variometer, 37, -1200.),
-        reading(Gps, 36, 350.),
-        Evaluate(40),
-        reading(Altimeter, 44, 8000.),
-        reading(Gps, 44, 200.),
-        reading(Variometer, 43, -700.),
-        Evaluate(47),
-        reading(Variometer, 50, 600.),
-        reading(Altimeter, 49, 1100.),
-        reading(Gps, 50, 150.),
-        Evaluate(53),
-        reading(Variometer, 56, -700.),
-        reading(Altimeter, 57, 1200.),
-        reading(Gps, 56, 140.),
-        Evaluate(59),
-        reading(Altimeter, 62, 0.),
-        reading(Gps, 62, 20.),
-        Evaluate(65),
+        obs("gs", 0, 20.),
+        obs("alt_baro", 0, 0.),
+        obs("baro_rate", 0, 0.),
+        tick(0),
+        obs("gs", 6, 25.),
+        obs("alt_baro", 5, 0.),
+        obs("baro_rate", 6, 0.),
+        tick(6),
+        obs("baro_rate", 10, 1200.),
+        obs("alt_baro", 10, 120.),
+        obs("gs", 10, 135.),
+        tick(10),
+        obs("gs", 11, 150.),
+        tick(11),
+        tick(13),
+        obs("alt_baro", 18, 4000.),
+        obs("baro_rate", 17, 1200.),
+        obs("gs", 20, 210.),
+        tick(21),
+        obs("gs", 22, 265.),
+        tick(22),
+        obs("alt_baro", 23, 10200.),
+        obs("baro_rate", 23, 1000.),
+        tick(23),
+        tick(26),
+        obs("gs", 29, 420.),
+        obs("alt_baro", 30, 30000.),
+        obs("baro_rate", 30, 0.),
+        tick(30),
+        tick(33),
+        obs("alt_baro", 37, 25000.),
+        obs("baro_rate", 37, -1200.),
+        obs("gs", 36, 350.),
+        tick(40),
+        obs("alt_baro", 44, 8000.),
+        obs("gs", 44, 200.),
+        obs("baro_rate", 43, -700.),
+        tick(47),
+        obs("baro_rate", 50, 600.),
+        obs("alt_baro", 49, 1100.),
+        obs("gs", 50, 150.),
+        tick(53),
+        obs("baro_rate", 56, -700.),
+        obs("alt_baro", 57, 1200.),
+        obs("gs", 56, 140.),
+        tick(59),
+        obs("alt_baro", 62, 0.),
+        obs("gs", 62, 20.),
+        tick(65),
     ]
 }
-fn main() -> Result<(), InputError> {
-    let mut engine = PolicyEngine::default();
-    for msg in flight() {
-        if let Evaluate(t) = msg {
-            let report = engine.evaluate(t)?;
-            println!(
-                "{t:>3}s {:?} pending {:?} waiting {}",
-                report.phase, report.pending, report.waiting
-            );
-            if let Some(d) = report.handoff {
-                println!(
-                    "HANDOFF {:?} -> {:?} {:?} -{:?} +{:?} ({} standing)",
-                    d.from, d.to, d.kind, d.retired, d.activated, d.always_on_standing
-                );
-            }
-            for (id, (v, activity)) in report.checks {
-                println!("  {id} {v:?} {activity:?}");
-            }
-        } else if let Observe(src, s) = msg {
-            engine.machine.observe(src, s)?;
-        }
-    }
-    Ok(())
-}
-#[test]
-fn complete_flight() -> Result<(), InputError> {
-    let mut engine = PolicyEngine::default();
-    let mut changes = vec![];
-    for msg in flight() {
-        match msg {
-            Observe(src, s) => engine.machine.observe(src, s)?,
+
+fn run() -> Result<usize, Error> {
+    let mut feed = Feed::new(Duration::seconds(10), 12);
+    let mut f = Flight::new();
+    let mut entry = sec(0);
+    let mut changes = 0;
+    for m in flight() {
+        match m {
+            Observe(k, s) => feed.push(k, s)?,
             Evaluate(t) => {
-                let r = engine.evaluate(t)?;
-                if let Some(d) = r.handoff {
-                    changes.push((t, d.to, d.kind));
+                let tr = feed.close(t)?;
+                let old = f.phase();
+                f = decide(f, &tr, t, &mut entry);
+                let p = f.phase();
+                if old != p {
+                    changes += 1;
                 }
-                match t {
-                    6 => assert_eq!(r.checks["phase-taxi-speed"].0, Satisfied(20.)),
-                    10 | 11 => assert_eq!(r.checks["phase-taxi-speed"].0, Paused),
-                    13 => assert_eq!(r.checks["phase-dep-speed-cap"].0, WarmingUp),
-                    21 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Satisfied(40.)),
-                    22 => assert_eq!(r.checks["phase-dep-speed-cap"].0, Violated(-15.)),
-                    _ => {}
+                let scores = policy(p, &tr, t);
+                println!("{} {p:?} {scores:?}", t.timestamp());
+                if t == sec(22) {
+                    assert_eq!(scores.0, Some(-15.));
+                }
+                if t == sec(53) {
+                    assert_eq!(p, DepartureClimb);
                 }
             }
         }
     }
-    assert_eq!(
-        changes,
-        [
-            (13, DepartureClimb, Nominal),
-            (26, EnrouteClimb, Nominal),
-            (33, Cruise, Nominal),
-            (40, EnrouteDescent, Nominal),
-            (47, TerminalApproach, Nominal),
-            (53, DepartureClimb, GoAround),
-            (59, TerminalApproach, Nominal),
-            (65, Surface, Nominal)
-        ]
-    );
+    Ok(changes)
+}
+fn main() -> Result<(), Error> {
+    println!("{} changes", run()?);
     Ok(())
 }
 #[test]
-fn stale_gap_and_unexpected_jump() -> Result<(), InputError> {
-    let mut e = PolicyEngine::default();
-    for (src, value) in [(Gps, 20.), (Altimeter, 0.)] {
-        e.machine.observe(src, Sample { at: 0, value })?;
-    }
-    e.evaluate(0)?;
-    let stale = e.evaluate(12)?;
-    assert!(stale.waiting);
-    assert_eq!(stale.checks["vertical-rate-envelope"].0, Unavailable);
-    e.machine.observe(
-        Altimeter,
-        Sample {
-            at: 13,
-            value: 32000.,
-        },
-    )?;
-    e.machine
-        .observe(Variometer, Sample { at: 13, value: 0. })?;
-    assert_eq!(e.evaluate(15)?.phase, Surface);
-    let r = e.evaluate(16)?;
-    assert_eq!(r.handoff.unwrap().kind, AnomalousJump);
-    assert_eq!(r.phase, Cruise);
-    Ok(())
+fn route_test() {
+    assert_eq!(run().unwrap(), 8);
 }
+
 ```
 
 </details>

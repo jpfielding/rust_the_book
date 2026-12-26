@@ -1,413 +1,274 @@
-# Foundations — Complete coordinator
+# Foundations · Replay a trace · Completed example
 
-← [07 · Orchestrate phase changes](07-phases.md) · [Chapters](README.md) · [Streaming comparison](../streaming/README.md)
+[Chapters](README.md) · [All tracks](../README.md)
 
-Run your practice binary from the workspace root. The complete implementation is folded below.
+Run `cargo run -p x_stl_phases --bin foundations` after finishing the chapters. 3 Transit, then 4 Inspecting.
 
-```sh
-cargo test -p x_stl_phases --bin foundations
-cargo run -p x_stl_phases --bin foundations
-```
-
-## Expected replay
-
-```text
-0s  Transit  Stay
-3s  Transit  Wait
-5s  Transit  Stay
-6s  Inspecting  Switch
-7s  Inspecting  Stay
-8s  Inspecting  Wait
-9s  Transit  Switch
-```
-
-The timer alone changes the phase at second 6. At second 9, the rangefinder alone ends inspection. Try removing the reading at second 5 from the wheel encoder. The coordinator then lacks fresh speed evidence at second 6.
-
-<details><summary>Solution · Complete program and tests</summary>
+<details>
+<summary>Full program and tests</summary>
 
 ```rust
-// 00 — Channels
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Channel {
-    Distance,
-    Speed,
-}
-use Channel::{Distance, Speed};
 
-impl Channel {
-    fn unit(self) -> &'static str {
-        match self {
-            Distance => "m",
-            Speed => "cm/s",
-        }
-    }
+use chrono::{DateTime, Duration, Utc};
+use std::collections::HashMap;
+const DIST: &str = "distance";
+const SPEED: &str = "speed";
+fn sec(n: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(n, 0).unwrap()
 }
-
 #[test]
-fn units_follow_the_channel() {
-    assert_eq!(Distance.unit(), "m");
-    assert_eq!(Speed.unit(), "cm/s");
+fn clock() {
+    assert_ne!(DIST, SPEED);
+    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
-// 01 — Samples
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Sample {
-    at: u64,
-    value: u32,
+/// A sample is a timestamped value.
+#[derive(Debug, Clone, Copy)]
+pub struct Sample {
+    pub t: DateTime<Utc>,
+    pub v: f64,
 }
-
+fn sample(n: i64, v: f64) -> Sample {
+    Sample { t: sec(n), v }
+}
 #[test]
-fn zero_is_an_observation() {
-    let stopped = Sample { at: 5, value: 0 };
-    assert_ne!(Some(stopped), None);
-    assert_eq!(stopped.at, 5);
+fn timestamp() {
+    let x = sample(3, 1.5);
+    assert_eq!((x.t, x.v), (sec(3), 1.5));
 }
 
-// 02 — Signals
-#[derive(Debug, PartialEq, Eq)]
-struct OutOfOrder;
-
-use std::collections::VecDeque;
-struct Signal {
-    channel: Channel,
-    samples: VecDeque<Sample>,
-}
+/// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
+pub struct Signal(pub Vec<Sample>);
+/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
 impl Signal {
-    fn new(channel: Channel) -> Self {
-        Self {
-            channel,
-            samples: VecDeque::new(),
+    pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
+        let s = &self.0;
+        if s.is_empty() {
+            return None;
         }
-    }
-    fn push(&mut self, s: Sample) -> Result<(), OutOfOrder> {
-        if self.samples.back().is_some_and(|last| s.at <= last.at) {
-            return Err(OutOfOrder);
+        if t < s[0].t {
+            return Some(s[0].v);
         }
-        self.samples.push_back(s);
-        Ok(())
+        // First index strictly after t; ZOH value is the one before it.
+        let i = s.partition_point(|s| s.t <= t);
+        if i == 0 {
+            return Some(s[0].v);
+        }
+        Some(s[i - 1].v)
     }
 }
-
 #[test]
-fn reject_backwards_time() -> Result<(), OutOfOrder> {
-    let mut speed = Signal::new(Speed);
-    speed.push(Sample { at: 2, value: 30 })?;
-    for at in [2, 1] {
-        assert_eq!(speed.push(Sample { at, value: 5 }), Err(OutOfOrder));
-    }
-    assert_eq!(speed.samples.len(), 1);
-    Ok(())
+fn hold() {
+    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(3)), Some(4.));
+    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(Signal(vec![]).at(sec(1)), None);
 }
 
-// 03 — Independent producers
-#[derive(Debug, Clone, Copy)]
-enum Source {
-    Rangefinder,
-    WheelEncoder,
+/// A trace is a mapping from channel names to signals.
+pub struct Trace(pub HashMap<String, Signal>);
+fn yard() -> Trace {
+    Trace(HashMap::from([
+        (DIST.into(), Signal(vec![sample(3, 2.)])),
+        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+    ]))
 }
-use Source::{Rangefinder, WheelEncoder};
-impl Source {
-    fn channel(self) -> Channel {
-        match self {
-            Rangefinder => Distance,
-            WheelEncoder => Speed,
-        }
-    }
-}
-#[derive(Debug, Clone, Copy)]
-struct Event {
-    source: Source,
-    sample: Sample,
-}
-fn event(source: Source, at: u64, value: u32) -> Event {
-    Event {
-        source,
-        sample: Sample { at, value },
-    }
+#[test]
+fn independent() {
+    let tr = yard();
+    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
+    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
 }
 
-struct Trace {
-    distance: Signal,
-    speed: Signal,
-}
+/// Returns a sorted list of all sample times in the trace that are within the given time window.
 impl Trace {
-    fn new() -> Self {
-        Self {
-            distance: Signal::new(Distance),
-            speed: Signal::new(Speed),
-        }
-    }
-    fn ingest(&mut self, e: Event) -> Result<(), OutOfOrder> {
-        let signal = match e.source.channel() {
-            Distance => &mut self.distance,
-            Speed => &mut self.speed,
-        };
-        signal.push(e.sample)
+    pub fn sample_times_in_window(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let mut out: Vec<DateTime<Utc>> = self
+            .0
+            .values()
+            .flat_map(|sig| sig.0.iter().map(|s| s.t))
+            .filter(|&t| t >= from && t <= to)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 }
 #[test]
-fn independent_clocks() -> Result<(), OutOfOrder> {
-    let mut trace = Trace::new();
-    trace.ingest(event(WheelEncoder, 4, 5))?;
-    trace.ingest(event(Rangefinder, 3, 2))?;
-    trace.ingest(event(Rangefinder, 4, 1))?;
-    assert_eq!(trace.speed.samples.len(), 1);
-    assert_eq!(trace.distance.samples.len(), 2);
-    assert_eq!(trace.ingest(event(WheelEncoder, 3, 80)), Err(OutOfOrder));
-    Ok(())
+fn union() {
+    assert_eq!(
+        yard().sample_times_in_window(sec(2), sec(4)),
+        vec![sec(3), sec(4)]
+    );
 }
 
-// 04 — Bounded history
-const LOOKBACK: u64 = 2;
-const BUFFER_LIMIT: usize = LOOKBACK as usize + 2;
-#[derive(Debug, PartialEq, Eq)]
-enum InputError {
-    Late,
-    OutOfOrder,
-    Full,
+/// The comparison operator for an atomic formula.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Gt,
+    Lt,
+    Ge,
+    Le,
 }
-struct History {
-    trace: Trace,
-    closed: Option<u64>,
+
+/// An STL formula is a closed, recursive syntax tree. The variants cover atomic
+/// comparisons, the boolean connectives (negation, conjunction, disjunction), and
+/// the bounded temporal operators (always, eventually). Implication is a derived
+/// operator built from negation and disjunction (see [`implies`]).
+///
+/// Recursive variants box their children so the enum has a finite size.
+#[derive(Clone, Debug)]
+pub enum Formula {
+    /// `channel op bound`, e.g. `speed > 60`.
+    Atom { channel: String, op: Op, bound: f64 },
+    /// Logical negation of a subformula.
+    Not(Box<Formula>),
+    /// Conjunction: satisfied iff every child is satisfied.
+    And(Vec<Formula>),
+    /// Disjunction: satisfied iff at least one child is satisfied.
+    Or(Vec<Formula>),
+    /// `always` over the relative window `[a, b]`: the subformula must hold at
+    /// every sample time in the window.
+    Always {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+    /// `eventually` over the relative window `[a, b]`: the subformula must hold at
+    /// some sample time in the window.
+    Eventually {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
 }
-impl History {
-    fn new() -> Self {
-        Self {
-            trace: Trace::new(),
-            closed: None,
-        }
+/// `p -> q` is equivalent to `!p || q`.
+pub fn implies(p: Formula, q: Formula) -> Formula {
+    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+}
+fn lt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Lt,
+        bound,
     }
-    fn accept(&mut self, e: Event) -> Result<(), InputError> {
-        if self.closed.is_some_and(|t| e.sample.at <= t) {
-            return Err(InputError::Late);
-        }
-        let signal = match e.source.channel() {
-            Distance => &self.trace.distance,
-            Speed => &self.trace.speed,
-        };
-        if signal.samples.len() >= BUFFER_LIMIT {
-            return Err(InputError::Full);
-        }
-        self.trace.ingest(e).map_err(|_| InputError::OutOfOrder)
-    }
-    fn close(&mut self, t: u64) -> Result<(), InputError> {
-        if self.closed.is_some_and(|last| t <= last) {
-            return Err(InputError::Late);
-        }
-        let cutoff = t.saturating_sub(LOOKBACK);
-        for signal in [&mut self.trace.distance, &mut self.trace.speed] {
-            while signal.samples.get(1).is_some_and(|s| s.at <= cutoff) {
-                signal.samples.pop_front();
+}
+fn ready() -> Formula {
+    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+}
+#[test]
+fn shape() {
+    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+}
+
+impl Formula {
+    /// The robustness of a formula at time `t` is a real number indicating how
+    /// strongly the formula is satisfied or violated there. Positive means
+    /// satisfied, negative means violated, and the magnitude is the margin.
+    ///
+    /// - **Atom**: signed distance of the signal value to the threshold. A missing
+    ///   channel or sample yields `-inf` (definitively violated).
+    /// - **Not**: negation of the child's robustness.
+    /// - **And**: minimum over the children (weakest link).
+    /// - **Or**: maximum over the children (strongest witness).
+    /// - **Always**: minimum of the subformula over the sample times in the window;
+    ///   `+inf` if the window is empty (vacuously satisfied).
+    /// - **Eventually**: maximum of the subformula over the sample times in the
+    ///   window; `-inf` if the window is empty.
+    pub fn robustness(&self, tr: &Trace, t: DateTime<Utc>) -> f64 {
+        match self {
+            Formula::Atom { channel, op, bound } => {
+                let Some(sig) = tr.0.get(channel) else {
+                    return f64::NEG_INFINITY;
+                };
+                let Some(v) = sig.at(t) else {
+                    return f64::NEG_INFINITY;
+                };
+                match op {
+                    Op::Gt | Op::Ge => v - bound,
+                    Op::Lt | Op::Le => bound - v,
+                }
+            }
+            Formula::Not(f) => -f.robustness(tr, t),
+            Formula::And(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::INFINITY, f64::min),
+            Formula::Or(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::NEG_INFINITY, f64::max),
+            Formula::Always { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::INFINITY, f64::min)
+            }
+            Formula::Eventually { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::NEG_INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::NEG_INFINITY, f64::max)
             }
         }
-        self.closed = Some(t);
-        Ok(())
     }
+}
+/// Evaluates the robustness of the formula at all sample times in the trace, and returns a signal of the robustness
+/// values at those times.
+pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Signal {
+    let samples = times
+        .iter()
+        .map(|&t| Sample {
+            t,
+            v: spec.robustness(tr, t),
+        })
+        .collect();
+    Signal(samples)
 }
 #[test]
-fn prune_each_signal_separately() -> Result<(), InputError> {
-    let mut h = History::new();
-    h.accept(event(Rangefinder, 1, 2))?;
-    for t in 2..=5 {
-        h.accept(event(WheelEncoder, t, 5))?;
-    }
-    assert_eq!(h.accept(event(WheelEncoder, 6, 0)), Err(InputError::Full));
-    h.close(5)?;
-    assert_eq!(h.trace.speed.samples[0].at, 3);
-    assert_eq!(h.trace.distance.samples[0].at, 1);
-    assert_eq!(h.accept(event(Rangefinder, 4, 8)), Err(InputError::Late));
-    h.accept(event(WheelEncoder, 6, 0))?;
-    Ok(())
+fn margins() {
+    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
+    assert_eq!(r.at(sec(3)), Some(-3.));
+    assert_eq!(r.at(sec(4)), Some(1.));
 }
 
-// 05 — As-of lookup
-#[derive(Debug, PartialEq, Eq)]
-enum Reading {
-    Missing,
-    Stale(Sample),
-    Fresh(Sample),
-}
-impl Signal {
-    fn at(&self, t: u64) -> Reading {
-        let max_age = match self.channel {
-            Distance => 2,
-            Speed => 1,
-        };
-        match self.samples.iter().rev().find(|s| s.at <= t).copied() {
-            None => Reading::Missing,
-            Some(s) if t - s.at > max_age => Reading::Stale(s),
-            Some(s) => Reading::Fresh(s),
-        }
-    }
-}
-#[test]
-fn no_future_or_expired_values() -> Result<(), OutOfOrder> {
-    let mut speed = Signal::new(Speed);
-    let s = Sample { at: 4, value: 5 };
-    speed.push(s)?;
-    speed.push(Sample { at: 8, value: 60 })?;
-    assert_eq!(speed.at(3), Reading::Missing);
-    assert_eq!(speed.at(5), Reading::Fresh(s));
-    assert_eq!(speed.at(6), Reading::Stale(s));
-    Ok(())
-}
-
-// 06 — Coordinate a decision
-#[derive(Debug, PartialEq, Eq)]
-enum Decision {
-    Wait,
-    Stay,
-    Switch,
-}
-fn slow_margin(speed: &Signal, t: u64) -> Option<i64> {
-    let start = t.checked_sub(LOOKBACK)?;
-    let mut worst = i64::MAX;
-    for second in start..=t {
-        let Reading::Fresh(sample) = speed.at(second) else {
-            return None;
-        };
-        worst = worst.min(10 - i64::from(sample.value));
-    }
-    Some(worst)
-}
-fn arrival(trace: &Trace, t: u64) -> Decision {
-    match trace.distance.at(t) {
-        Reading::Fresh(d) if d.value > 2 => Decision::Stay,
-        Reading::Fresh(_) => match slow_margin(&trace.speed, t) {
-            Some(m) if m >= 0 => Decision::Switch,
-            Some(_) => Decision::Stay,
-            None => Decision::Wait,
-        },
-        _ => Decision::Wait,
-    }
-}
-#[test]
-fn evidence_must_cover_the_window() -> Result<(), OutOfOrder> {
-    let mut trace = Trace::new();
-    trace.ingest(event(Rangefinder, 5, 1))?;
-    trace.ingest(event(WheelEncoder, 4, 5))?;
-    assert_eq!(arrival(&trace, 6), Decision::Wait);
-    trace.ingest(event(WheelEncoder, 5, 0))?;
-    assert_eq!(slow_margin(&trace.speed, 6), Some(5));
-    assert_eq!(arrival(&trace, 6), Decision::Switch);
-    assert_eq!(arrival(&trace, 8), Decision::Wait);
-    Ok(())
-}
-
-// 07 — Orchestrate phases
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Copy, Clone)]
 enum Phase {
     Transit,
     Inspecting,
 }
-use Phase::{Inspecting, Transit};
-struct Coordinator {
-    phase: Phase,
-    history: History,
-}
-impl Coordinator {
-    fn new() -> Self {
-        Self {
-            phase: Transit,
-            history: History::new(),
-        }
-    }
-    fn evaluate(&mut self, t: u64) -> Result<Decision, InputError> {
-        self.history.close(t)?;
-        let trace = &self.history.trace;
-        let decision = match self.phase {
-            Transit => arrival(trace, t),
-            Inspecting => match trace.distance.at(t) {
-                Reading::Fresh(d) if d.value > 2 => Decision::Switch,
-                Reading::Fresh(_) => Decision::Stay,
-                _ => Decision::Wait,
-            },
-        };
-        if decision == Decision::Switch {
-            self.phase = match self.phase {
-                Transit => Inspecting,
-                Inspecting => Transit,
-            };
-        }
-        Ok(decision)
+fn advance(p: Phase, r: f64) -> Phase {
+    if p == Phase::Transit && r > 0. {
+        Phase::Inspecting
+    } else {
+        p
     }
 }
-enum Message {
-    Observe(Event),
-    Evaluate(u64),
-}
-fn trip() -> Vec<Message> {
-    use Message::*;
-    vec![
-        Observe(event(Rangefinder, 0, 9)),
-        Evaluate(0),
-        Observe(event(WheelEncoder, 2, 30)),
-        Observe(event(WheelEncoder, 4, 5)),
-        Observe(event(Rangefinder, 3, 2)),
-        Evaluate(3),
-        Observe(event(Rangefinder, 5, 1)),
-        Observe(event(WheelEncoder, 5, 0)),
-        Evaluate(5),
-        Evaluate(6),
-        Evaluate(7),
-        Evaluate(8),
-        Observe(event(Rangefinder, 9, 5)),
-        Evaluate(9),
-    ]
-}
-fn replay() -> Result<Vec<(u64, Phase, Decision)>, InputError> {
-    let mut c = Coordinator::new();
-    let mut reports = Vec::new();
-    for message in trip() {
-        match message {
-            Message::Observe(e) => c.history.accept(e)?,
-            Message::Evaluate(t) => {
-                let decision = c.evaluate(t)?;
-                reports.push((t, c.phase, decision));
-            }
-        }
+fn main() {
+    let mut p = Phase::Transit;
+    for s in evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]).0 {
+        p = advance(p, s.v);
+        println!("{} {p:?}", s.t.timestamp());
     }
-    Ok(reports)
-}
-fn main() -> Result<(), InputError> {
-    for (t, phase, decision) in replay()? {
-        println!("{t}s  {phase:?}  {decision:?}");
-    }
-    Ok(())
 }
 #[test]
-fn timers_and_phase_dependencies() -> Result<(), InputError> {
-    use Decision::*;
-    assert_eq!(
-        replay()?,
-        [
-            (0, Transit, Stay),
-            (3, Transit, Wait),
-            (5, Transit, Stay),
-            (6, Inspecting, Switch),
-            (7, Inspecting, Stay),
-            (8, Inspecting, Wait),
-            (9, Transit, Switch)
-        ]
-    );
-    Ok(())
+fn one_edge() {
+    assert_eq!(advance(Phase::Transit, 0.), Phase::Transit);
+    assert_eq!(advance(Phase::Transit, 1.), Phase::Inspecting);
 }
-#[test]
-fn same_time_sources_commute() -> Result<(), InputError> {
-    let a = event(Rangefinder, 5, 1);
-    let b = event(WheelEncoder, 5, 0);
-    for order in [[a, b], [b, a]] {
-        let mut c = Coordinator::new();
-        c.history.accept(event(WheelEncoder, 4, 5))?;
-        for e in order {
-            c.history.accept(e)?;
-        }
-        assert_eq!(c.evaluate(6)?, Decision::Switch);
-        assert_eq!(c.evaluate(6), Err(InputError::Late));
-        assert_eq!(c.phase, Inspecting);
-    }
-    Ok(())
-}
+
 ```
 
 </details>

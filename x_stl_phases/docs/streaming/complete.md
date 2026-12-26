@@ -1,652 +1,497 @@
-# Streaming — Complete program
+# Streaming · Compare two drivers · Completed example
 
-← [05 · Replay both drivers](05-replay.md) · [Chapters](README.md) · [Further exercises](further.md) →
+[Chapters](README.md) · [All tracks](../README.md)
 
-Use this listing to compare your implementation or replace the contents of `x_stl_phases/src/bin/streaming.rs` in a separate practice copy. Run from the workspace root.
+Run `cargo run -p x_stl_phases --bin streaming` after finishing the chapters. At 3 the drivers disagree. At 7 both report Inspecting with margin +1.
 
-```sh
-cargo test -p x_stl_phases --bin streaming
-cargo run -p x_stl_phases --bin streaming
-```
-
-## Expected replay
-
-There are ten passing tests. Notice the timer-only decision at 6 s and the two different phases at 9 s.
-
-```text
-Selector 0s Idle Stay [("Parked", Pass)]
-Selector 1s Transit Change(Transit, "mode") [("Progress", Pass)]
-Selector 2s Transit Stay [("Progress", Pass)]
-Selector 3s Inspecting Change(Inspecting, "mode") [("Camera", Pass), ("Settled", Warming), ("Recent pause", Warming)]
-Selector 4s Inspecting Stay [("Camera", Pass), ("Settled", Warming), ("Recent pause", Warming)]
-Selector 5s Inspecting Stay [("Camera", Pass), ("Settled", Fail), ("Recent pause", Fail)]
-Selector 6s Inspecting Stay [("Camera", Pass), ("Settled", Pass), ("Recent pause", Pass)]
-Selector 7s Idle Change(Idle, "mode") [("Parked", Pass)]
-Selector 8s Transit Change(Transit, "mode") [("Progress", Pass)]
-Selector 9s Transit Stay [("Progress", Pass)]
-Guards 0s Idle Stay [("Parked", Pass)]
-Guards 1s Transit Change(Transit, "start") [("Progress", Pass)]
-Guards 2s Transit Stay [("Progress", Pass)]
-Guards 3s Transit Stay [("Progress", Pass)]
-Guards 4s Inspecting Change(Inspecting, "distance") [("Camera", Pass), ("Settled", Warming), ("Recent pause", Warming)]
-Guards 5s Inspecting Stay [("Camera", Pass), ("Settled", Warming), ("Recent pause", Fail)]
-Guards 6s Inspecting Stay [("Camera", Pass), ("Settled", Pass), ("Recent pause", Pass)]
-Guards 7s Idle Change(Idle, "done") [("Parked", Pass)]
-Guards 8s Transit Change(Transit, "start") [("Progress", Pass)]
-Guards 9s Inspecting Change(Inspecting, "distance") [("Camera", Fail), ("Settled", Warming), ("Recent pause", Pass)]
-```
-
-<details><summary>Solution · Complete program and tests</summary>
+<details>
+<summary>Full program and tests</summary>
 
 ```rust
-// 00 — Independent observations and decisions
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+
+use chrono::{DateTime, Duration, Utc};
+use std::collections::HashMap;
+const DIST: &str = "distance";
+const SPEED: &str = "speed";
+fn sec(n: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(n, 0).unwrap()
+}
+#[test]
+fn clock() {
+    assert_ne!(DIST, SPEED);
+    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
+}
+
+/// A sample is a timestamped value.
+#[derive(Debug, Clone, Copy)]
+pub struct Sample {
+    pub t: DateTime<Utc>,
+    pub v: f64,
+}
+fn sample(n: i64, v: f64) -> Sample {
+    Sample { t: sec(n), v }
+}
+#[test]
+fn timestamp() {
+    let x = sample(3, 1.5);
+    assert_eq!((x.t, x.v), (sec(3), 1.5));
+}
+
+/// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
+pub struct Signal(pub Vec<Sample>);
+/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
+impl Signal {
+    pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
+        let s = &self.0;
+        if s.is_empty() {
+            return None;
+        }
+        if t < s[0].t {
+            return Some(s[0].v);
+        }
+        // First index strictly after t; ZOH value is the one before it.
+        let i = s.partition_point(|s| s.t <= t);
+        if i == 0 {
+            return Some(s[0].v);
+        }
+        Some(s[i - 1].v)
+    }
+}
+#[test]
+fn hold() {
+    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(3)), Some(4.));
+    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(Signal(vec![]).at(sec(1)), None);
+}
+
+/// A trace is a mapping from channel names to signals.
+pub struct Trace(pub HashMap<String, Signal>);
+fn yard() -> Trace {
+    Trace(HashMap::from([
+        (DIST.into(), Signal(vec![sample(3, 2.)])),
+        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+    ]))
+}
+#[test]
+fn independent() {
+    let tr = yard();
+    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
+    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+}
+
+/// Returns a sorted list of all sample times in the trace that are within the given time window.
+impl Trace {
+    pub fn sample_times_in_window(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let mut out: Vec<DateTime<Utc>> = self
+            .0
+            .values()
+            .flat_map(|sig| sig.0.iter().map(|s| s.t))
+            .filter(|&t| t >= from && t <= to)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+#[test]
+fn union() {
+    assert_eq!(
+        yard().sample_times_in_window(sec(2), sec(4)),
+        vec![sec(3), sec(4)]
+    );
+}
+
+/// The comparison operator for an atomic formula.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Gt,
+    Lt,
+    Ge,
+    Le,
+}
+
+/// An STL formula is a closed, recursive syntax tree. The variants cover atomic
+/// comparisons, the boolean connectives (negation, conjunction, disjunction), and
+/// the bounded temporal operators (always, eventually). Implication is a derived
+/// operator built from negation and disjunction (see [`implies`]).
+///
+/// Recursive variants box their children so the enum has a finite size.
+#[derive(Clone, Debug)]
+pub enum Formula {
+    /// `channel op bound`, e.g. `speed > 60`.
+    Atom { channel: String, op: Op, bound: f64 },
+    /// Logical negation of a subformula.
+    Not(Box<Formula>),
+    /// Conjunction: satisfied iff every child is satisfied.
+    And(Vec<Formula>),
+    /// Disjunction: satisfied iff at least one child is satisfied.
+    Or(Vec<Formula>),
+    /// `always` over the relative window `[a, b]`: the subformula must hold at
+    /// every sample time in the window.
+    Always {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+    /// `eventually` over the relative window `[a, b]`: the subformula must hold at
+    /// some sample time in the window.
+    Eventually {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+}
+/// `p -> q` is equivalent to `!p || q`.
+pub fn implies(p: Formula, q: Formula) -> Formula {
+    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+}
+fn lt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Lt,
+        bound,
+    }
+}
+fn ready() -> Formula {
+    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+}
+#[test]
+fn shape() {
+    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+}
+
+impl Formula {
+    /// The robustness of a formula at time `t` is a real number indicating how
+    /// strongly the formula is satisfied or violated there. Positive means
+    /// satisfied, negative means violated, and the magnitude is the margin.
+    ///
+    /// - **Atom**: signed distance of the signal value to the threshold. A missing
+    ///   channel or sample yields `-inf` (definitively violated).
+    /// - **Not**: negation of the child's robustness.
+    /// - **And**: minimum over the children (weakest link).
+    /// - **Or**: maximum over the children (strongest witness).
+    /// - **Always**: minimum of the subformula over the sample times in the window;
+    ///   `+inf` if the window is empty (vacuously satisfied).
+    /// - **Eventually**: maximum of the subformula over the sample times in the
+    ///   window; `-inf` if the window is empty.
+    pub fn robustness(&self, tr: &Trace, t: DateTime<Utc>) -> f64 {
+        match self {
+            Formula::Atom { channel, op, bound } => {
+                let Some(sig) = tr.0.get(channel) else {
+                    return f64::NEG_INFINITY;
+                };
+                let Some(v) = sig.at(t) else {
+                    return f64::NEG_INFINITY;
+                };
+                match op {
+                    Op::Gt | Op::Ge => v - bound,
+                    Op::Lt | Op::Le => bound - v,
+                }
+            }
+            Formula::Not(f) => -f.robustness(tr, t),
+            Formula::And(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::INFINITY, f64::min),
+            Formula::Or(children) => children
+                .iter()
+                .map(|c| c.robustness(tr, t))
+                .fold(f64::NEG_INFINITY, f64::max),
+            Formula::Always { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::INFINITY, f64::min)
+            }
+            Formula::Eventually { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::NEG_INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            }
+        }
+    }
+}
+/// Evaluates the robustness of the formula at all sample times in the trace, and returns a signal of the robustness
+/// values at those times.
+pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Signal {
+    let samples = times
+        .iter()
+        .map(|&t| Sample {
+            t,
+            v: spec.robustness(tr, t),
+        })
+        .collect();
+    Signal(samples)
+}
+#[test]
+fn margins() {
+    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
+    assert_eq!(r.at(sec(3)), Some(-3.));
+    assert_eq!(r.at(sec(4)), Some(1.));
+}
+
+#[derive(Clone, Copy)]
+enum Message {
+    Observe(&'static str, Sample),
+    Evaluate(DateTime<Utc>),
+}
+use Message::*;
+fn obs(key: &'static str, n: i64, v: f64) -> Message {
+    Observe(key, sample(n, v))
+}
+fn tick(n: i64) -> Message {
+    Evaluate(sec(n))
+}
+#[test]
+fn separate() {
+    assert!(matches!(obs(SPEED,4,0.),Observe("speed",s) if s.t==sec(4)));
+    assert!(matches!(tick(3),Evaluate(t) if t==sec(3)));
+}
+
+use std::collections::VecDeque;
+type Time = DateTime<Utc>;
+#[derive(Debug, PartialEq)]
+enum Error {
+    Late,
+    Order,
+    Full,
+    Invalid,
+}
+struct Feed {
+    queues: HashMap<String, VecDeque<Sample>>,
+    closed: Option<Time>,
+    back: Duration,
+    cap: usize,
+}
+impl Feed {
+    fn new(back: Duration, cap: usize) -> Self {
+        assert!(back >= Duration::zero() && cap > 0);
+        Self {
+            queues: HashMap::new(),
+            closed: None,
+            back,
+            cap,
+        }
+    }
+    fn push(&mut self, key: &str, s: Sample) -> Result<(), Error> {
+        if !s.v.is_finite() {
+            return Err(Error::Invalid);
+        }
+        if self.closed.is_some_and(|t| s.t <= t) {
+            return Err(Error::Late);
+        }
+        let q = self.queues.entry(key.into()).or_default();
+        if q.back().is_some_and(|x| s.t <= x.t) {
+            return Err(Error::Order);
+        }
+        if q.len() >= self.cap {
+            return Err(Error::Full);
+        }
+        q.push_back(s);
+        Ok(())
+    }
+    fn close(&mut self, t: Time) -> Result<Trace, Error> {
+        if self.closed.is_some_and(|last| t <= last) {
+            return Err(Error::Late);
+        }
+        self.closed = Some(t);
+        let mut tr = Trace(HashMap::new());
+        for (key, q) in &mut self.queues {
+            while q.get(1).is_some_and(|s| s.t <= t - self.back) {
+                q.pop_front();
+            }
+            tr.0.insert(
+                key.clone(),
+                Signal(q.iter().take_while(|s| s.t <= t).copied().collect()),
+            );
+        }
+        Ok(tr)
+    }
+}
+#[test]
+fn bounded() {
+    let mut f = Feed::new(Duration::seconds(1), 2);
+    f.push(SPEED, sample(1, 4.)).unwrap();
+    f.push(SPEED, sample(4, 0.)).unwrap();
+    assert_eq!(f.push(SPEED, sample(5, 1.)), Err(Error::Full));
+    assert_eq!(f.close(sec(3)).unwrap().0[SPEED].at(sec(3)), Some(4.));
+    assert_eq!(f.push(DIST, sample(3, 1.)), Err(Error::Late));
+    f.close(sec(5)).unwrap();
+    assert_eq!(f.queues[SPEED].len(), 1);
+}
+
+fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
+    let s = tr.0.get(key)?;
+    let last = s.0.iter().rev().find(|x| x.t <= t)?;
+    let age = Duration::seconds(if key == "gs" { 10 } else { 8 });
+    if t - last.t > age {
+        return None;
+    }
+    s.at(t)
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Idle,
     Transit,
     Inspecting,
 }
 use Phase::*;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
-    Mode(Phase),
-    Start(bool),
-    Distance(u32),
-    Done(bool),
-    Speed(u32),
-    Camera(bool),
+fn select(tr: &Trace, t: Time) -> Option<Phase> {
+    match fresh(tr, "mode", t)? {
+        0. => Some(Idle),
+        1. => Some(Transit),
+        2. => Some(Inspecting),
+        _ => None,
+    }
 }
-use Event::*;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Message {
-    Observe(u64, Event),
-    Evaluate(u64),
-}
-use Message::*;
-
-fn trip() -> Vec<Message> {
-    vec![
-        Observe(0, Mode(Idle)),
-        Observe(0, Start(false)),
-        Observe(0, Speed(0)),
-        Evaluate(0),
-        Observe(1, Start(true)),
-        Observe(1, Distance(7)),
-        Observe(1, Mode(Transit)),
-        Evaluate(1),
-        Observe(2, Speed(150)),
-        Observe(2, Distance(4)),
-        Evaluate(2),
-        Observe(4, Speed(5)), // queued ahead of the next deadline
-        Observe(3, Distance(2)),
-        Observe(3, Camera(true)),
-        Observe(3, Mode(Inspecting)),
-        Evaluate(3),
-        Observe(4, Distance(1)),
-        Observe(4, Done(false)),
-        Evaluate(4),
-        Observe(5, Speed(0)),
-        Observe(5, Camera(true)),
-        Evaluate(5),
-        Evaluate(6),
-        Observe(7, Done(true)),
-        Observe(7, Mode(Idle)),
-        Observe(7, Speed(0)),
-        Evaluate(7),
-        Observe(8, Mode(Transit)),
-        Observe(8, Start(true)),
-        Observe(8, Distance(1)),
-        Observe(8, Speed(80)),
-        Evaluate(8),
-        Observe(9, Distance(1)),
-        Observe(9, Speed(60)),
-        Observe(9, Camera(false)),
-        Evaluate(9),
-    ]
-}
-
 #[test]
-fn decisions_have_their_own_clock() {
-    let messages = trip();
-    let times: Vec<_> = messages
-        .iter()
-        .filter_map(|m| match m {
-            Evaluate(t) => Some(*t),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(times, (0..10).collect::<Vec<_>>());
-    assert!(
-        messages
-            .windows(2)
-            .any(|pair| pair == [Evaluate(5), Evaluate(6)])
-    );
+fn command() {
+    let mut tr = yard();
+    tr.0.insert("mode".into(), Signal(vec![sample(3, 2.)]));
+    assert_eq!(select(&tr, sec(2)), None);
+    assert_eq!(select(&tr, sec(3)), Some(Inspecting));
+    assert_eq!(select(&tr, sec(12)), None);
 }
 
-// 01 — One bounded queue per channel
-use std::collections::VecDeque;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Sample<T> {
-    at: u64,
-    value: T,
-}
-#[derive(Debug, PartialEq, Eq)]
-enum Reading<T> {
-    Missing,
-    Stale(Sample<T>),
-    Fresh(Sample<T>),
-}
-use Reading::*;
-#[derive(Debug, PartialEq, Eq)]
-enum InputError {
-    Late,
-    OutOfOrder,
-    Full,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Signal<T>(VecDeque<Sample<T>>);
-impl<T: Copy> Signal<T> {
-    fn new() -> Self {
-        Self(VecDeque::new())
-    }
-    fn push(&mut self, at: u64, value: T, limit: usize) -> Result<(), InputError> {
-        if self.0.back().is_some_and(|s| s.at >= at) {
-            return Err(InputError::OutOfOrder);
-        }
-        if self.0.len() >= limit {
-            return Err(InputError::Full);
-        }
-        self.0.push_back(Sample { at, value });
-        Ok(())
-    }
-    fn prune(&mut self, cutoff: u64) {
-        while self.0.get(1).is_some_and(|next| next.at <= cutoff) {
-            self.0.pop_front();
+fn point(f: &Formula, tr: &Trace, t: Time) -> Option<f64> {
+    use Formula::*;
+    fn known(f: &Formula, tr: &Trace, t: Time) -> bool {
+        match f {
+            Atom { channel, .. } => fresh(tr, channel, t).is_some(),
+            Not(x) => known(x, tr, t),
+            And(xs) | Or(xs) => xs.iter().all(|x| known(x, tr, t)),
+            Always { .. } | Eventually { .. } => false,
         }
     }
-    fn at(&self, t: u64, max_age: u64) -> Reading<T> {
-        match self.0.iter().rev().find(|s| s.at <= t).copied() {
-            None => Missing,
-            Some(s) if t - s.at > max_age => Stale(s),
-            Some(s) => Fresh(s),
-        }
+    known(f, tr, t).then(|| f.robustness(tr, t))
+}
+fn gt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Gt,
+        bound,
     }
 }
-
-const RANGE_AGE: u64 = 2;
-
-const LIMIT: usize = LOOKBACK as usize + 2;
-struct History {
-    closed: Option<u64>,
-    mode: Signal<Phase>,
-    start: Signal<bool>,
-    distance: Signal<u32>,
-    done: Signal<bool>,
-    speed: Signal<u32>,
-    camera: Signal<bool>,
-}
-impl History {
-    fn new() -> Self {
-        Self {
-            closed: None,
-            mode: Signal::new(),
-            start: Signal::new(),
-            distance: Signal::new(),
-            done: Signal::new(),
-            speed: Signal::new(),
-            camera: Signal::new(),
-        }
-    }
-    fn accept(&mut self, at: u64, event: Event) -> Result<(), InputError> {
-        if self.closed.is_some_and(|t| at <= t) {
-            return Err(InputError::Late);
-        }
-        match event {
-            Mode(v) => self.mode.push(at, v, LIMIT),
-            Start(v) => self.start.push(at, v, LIMIT),
-            Distance(v) => self.distance.push(at, v, LIMIT),
-            Done(v) => self.done.push(at, v, LIMIT),
-            Speed(v) => self.speed.push(at, v, LIMIT),
-            Camera(v) => self.camera.push(at, v, LIMIT),
-        }
-    }
-    fn close(&mut self, t: u64) -> Result<(), InputError> {
-        if self.closed.is_some_and(|last| t <= last) {
-            return Err(InputError::Late);
-        }
-        let cutoff = t.saturating_sub(LOOKBACK);
-        self.mode.prune(cutoff);
-        self.start.prune(cutoff);
-        self.distance.prune(cutoff);
-        self.done.prune(cutoff);
-        self.speed.prune(cutoff);
-        self.camera.prune(cutoff);
-        self.closed = Some(t);
-        Ok(())
-    }
-}
-
-#[test]
-fn observations_are_ordered_per_channel() -> Result<(), InputError> {
-    let mut h = History::new();
-    h.accept(4, Speed(5))?;
-    h.accept(3, Distance(2))?;
-    assert_eq!(h.accept(3, Speed(0)), Err(InputError::OutOfOrder));
-    assert_eq!(h.accept(4, Speed(0)), Err(InputError::OutOfOrder));
-    h.close(3)?;
-    assert_eq!(h.speed.at(3, 1), Missing);
-    assert_eq!(h.accept(3, Camera(true)), Err(InputError::Late));
-    assert_eq!(h.close(3), Err(InputError::Late));
-    h.close(6)?;
-    assert!(matches!(h.speed.at(6, 1), Stale(Sample { at: 4, .. })));
-    Ok(())
-}
-
-#[test]
-fn preserve_an_anchor_and_reject_overflow() -> Result<(), InputError> {
-    let mut h = History::new();
-    for t in 0..LIMIT as u64 {
-        h.accept(t, Speed(0))?;
-    }
-    assert_eq!(h.accept(LIMIT as u64, Speed(1)), Err(InputError::Full));
-    assert_eq!(h.speed.0.len(), LIMIT);
-    h.accept(0, Distance(8))?;
-    h.close(6)?;
-    assert_eq!(h.speed.0[0].at, 1);
-    assert_eq!(h.distance.0[0].at, 0);
-    h.accept(7, Speed(1))?;
-    Ok(())
-}
-
-// 02 — One mode signal and a shared pipeline
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Visit {
-    phase: Phase,
-    entered: u64,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Decision {
-    Wait,
-    Stay,
-    Change(Phase, &'static str),
-}
-use Decision::*;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict {
-    Pass,
-    Fail,
-    Unknown,
-    Warming,
-}
-use Verdict::*;
-type Rule = (&'static str, Verdict);
-#[derive(Debug, PartialEq, Eq)]
-struct Report {
-    at: u64,
-    before: Phase,
-    visit: Visit,
-    decision: Decision,
-    rules: Vec<Rule>,
-}
-type Driver = fn(&History, Visit, u64) -> Decision;
-fn selector(h: &History, visit: Visit, t: u64) -> Decision {
-    match h.mode.at(t, 3) {
-        Fresh(s) if s.value != visit.phase => Change(s.value, "mode"),
-        Fresh(_) => Stay,
-        _ => Wait,
-    }
-}
-fn check<T>(reading: Reading<T>, ok: impl FnOnce(T) -> bool) -> Verdict {
-    match reading {
-        Fresh(s) => {
-            if ok(s.value) {
-                Pass
-            } else {
-                Fail
-            }
-        }
-        _ => Unknown,
-    }
-}
-fn base_rule(h: &History, phase: Phase, t: u64) -> Rule {
-    match phase {
-        Idle => ("Parked", check(h.speed.at(t, 1), |speed| speed == 0)),
-        Transit => ("Progress", check(h.distance.at(t, RANGE_AGE), |d| d < 10)),
-        Inspecting => ("Camera", check(h.camera.at(t, 2), |ready| ready)),
-    }
-}
-
-struct Pipeline {
-    h: History,
-    visit: Visit,
-    driver: Driver,
-    calls: usize,
-}
-impl Pipeline {
-    fn new(driver: Driver) -> Self {
-        Self {
-            h: History::new(),
-            visit: Visit {
-                phase: Idle,
-                entered: 0,
-            },
-            driver,
-            calls: 0,
-        }
-    }
-    fn handle(&mut self, m: Message) -> Result<Option<Report>, InputError> {
-        match m {
-            Observe(at, event) => {
-                self.h.accept(at, event)?;
-                Ok(None)
-            }
-            Evaluate(t) => {
-                self.h.close(t)?;
-                let before = self.visit.phase;
-                let decision = (self.driver)(&self.h, self.visit, t);
-                if let Change(phase, _) = decision {
-                    self.visit = Visit { phase, entered: t };
-                }
-                let rules = active_rules(&self.h, self.visit, t, &mut self.calls);
-                Ok(Some(Report {
-                    at: t,
-                    before,
-                    visit: self.visit,
-                    decision,
-                    rules,
-                }))
-            }
-        }
-    }
-}
-
-#[test]
-fn mode_uses_current_evidence() -> Result<(), InputError> {
-    let mut p = Pipeline::new(selector);
-    assert_eq!(p.handle(Observe(1, Mode(Inspecting)))?, None);
-    assert_eq!(p.handle(Evaluate(0))?.unwrap().decision, Wait);
-    let r = p.handle(Evaluate(1))?.unwrap();
-    assert_eq!(r.decision, Change(Inspecting, "mode"));
-    assert_eq!(r.rules[0], ("Camera", Unknown));
-    assert_eq!(p.handle(Evaluate(2))?.unwrap().visit.entered, 1);
-    assert_eq!(p.handle(Evaluate(5))?.unwrap().decision, Wait);
-    assert_eq!(p.visit.entered, 1);
-    Ok(())
-}
-
-// 03 — One guard per phase
-fn flag(reading: Reading<bool>, target: Phase, reason: &'static str) -> Decision {
-    match reading {
-        Fresh(s) if s.value => Change(target, reason),
-        Fresh(_) => Stay,
-        _ => Wait,
-    }
-}
-fn guards(h: &History, visit: Visit, t: u64) -> Decision {
-    match visit.phase {
-        Idle => flag(h.start.at(t, 1), Transit, "start"),
-        Inspecting => flag(h.done.at(t, 2), Idle, "done"),
-        Transit => {
-            let mut recent = h
-                .distance
-                .0
-                .iter()
-                .rev()
-                .filter(|s| s.at <= t && s.at >= visit.entered && t - s.at <= RANGE_AGE);
-            for _ in 0..2 {
-                let Some(s) = recent.next() else {
-                    return Wait;
-                };
-                if s.value > 2 {
-                    return Stay;
-                }
-            }
-            Change(Inspecting, "distance")
-        }
-    }
-}
-
-#[test]
-fn holding_one_near_reading_cannot_count_twice() -> Result<(), InputError> {
-    let mut p = Pipeline::new(guards);
-    p.handle(Observe(0, Start(true)))?;
-    p.handle(Observe(0, Distance(1)))?;
-    p.handle(Evaluate(0))?;
-    p.handle(Observe(2, Distance(1)))?;
-    assert_eq!(p.handle(Evaluate(1))?.unwrap().decision, Wait);
-    let r = p.handle(Evaluate(2))?.unwrap();
-    assert_eq!(r.decision, Change(Inspecting, "distance"));
-    assert_eq!(r.rules[0], ("Camera", Unknown));
-    Ok(())
-}
-
-#[test]
-fn the_two_phase_logs_diverge() -> Result<(), InputError> {
-    for (driver, expected) in [
-        (
-            selector as Driver,
-            [
-                Idle, Transit, Transit, Inspecting, Inspecting, Inspecting, Inspecting, Idle,
-                Transit, Transit,
-            ],
-        ),
-        (
-            guards as Driver,
-            [
-                Idle, Transit, Transit, Transit, Inspecting, Inspecting, Inspecting, Idle, Transit,
-                Inspecting,
-            ],
-        ),
-    ] {
-        let mut p = Pipeline::new(driver);
-        let mut seen = Vec::new();
-        for m in trip() {
-            if let Some(r) = p.handle(m)? {
-                seen.push(r.visit.phase);
-            }
-        }
-        assert_eq!(seen, expected);
-    }
-    Ok(())
-}
-
-// 04 — Local and continuous windows
-const SLOW_SECONDS: u64 = 2;
-const ENDING_SPAN: u64 = 3;
-const NESTED: u64 = SLOW_SECONDS + ENDING_SPAN;
-const LOOKBACK: u64 = if RANGE_AGE > NESTED {
-    RANGE_AGE
-} else {
-    NESTED
-};
-fn slow_window(h: &History, t: u64, entered: u64, span: u64) -> Verdict {
-    let Some(first) = t.checked_sub(
-        SLOW_SECONDS
-            .checked_add(span)
-            .expect("fixed window spans fit u64"),
-    ) else {
-        return Warming;
+fn guarded(p: Phase, tr: &Trace, t: Time) -> Option<Phase> {
+    let (guard, next) = match p {
+        Idle => (gt("launch", 0.5), Transit),
+        Transit => (ready(), Inspecting),
+        Inspecting => (gt("done", 0.5), Idle),
     };
-    if first < entered {
-        return Warming;
-    }
-    let mut run = 0;
-    let mut found = false;
-    for second in first..=t {
-        let Fresh(s) = h.speed.at(second, 1) else {
-            return Unknown;
-        };
-        if s.value <= 10 {
-            run += 1;
-        } else {
-            run = 0;
-        }
-        if run > SLOW_SECONDS {
-            found = true;
-        }
-    }
-    if found { Pass } else { Fail }
-}
-
-fn counted(calls: &mut usize, run: impl FnOnce() -> Rule) -> Rule {
-    *calls += 1;
-    run()
-}
-fn active_rules(h: &History, visit: Visit, t: u64, calls: &mut usize) -> Vec<Rule> {
-    let mut rules = vec![counted(calls, || base_rule(h, visit.phase, t))];
-    if visit.phase == Inspecting {
-        rules.push(counted(calls, || {
-            ("Settled", slow_window(h, t, visit.entered, 0))
-        }));
-        rules.push(counted(calls, || {
-            ("Recent pause", slow_window(h, t, 0, ENDING_SPAN))
-        }));
-    }
-    rules
-}
-
-#[test]
-fn timer_and_reentry() -> Result<(), InputError> {
-    let mut p = Pipeline::new(guards);
-    let mut reports = Vec::new();
-    for m in trip() {
-        if let Some(r) = p.handle(m)? {
-            reports.push(r);
-        }
-    }
-    assert_eq!(reports[5].rules[1], ("Settled", Warming));
-    assert_eq!(reports[6].rules[1], ("Settled", Pass));
-    assert_eq!(
-        reports[9].rules,
-        [
-            ("Camera", Fail),
-            ("Settled", Warming),
-            ("Recent pause", Pass)
-        ]
-    );
-    Ok(())
+    Some(if point(&guard, tr, t)? > 0. { next } else { p })
 }
 #[test]
-fn a_gap_in_the_middle_matters() -> Result<(), InputError> {
-    let mut h = History::new();
-    h.accept(0, Speed(0))?;
-    h.accept(3, Speed(0))?;
-    h.close(3)?;
-    assert_eq!(slow_window(&h, 3, 1, 0), Unknown);
-    Ok(())
+fn one_hop() {
+    let mut tr = yard();
+    tr.0.insert("launch".into(), Signal(vec![sample(1, 1.)]));
+    assert_eq!(guarded(Idle, &tr, sec(4)), Some(Transit));
+    assert_eq!(guarded(Transit, &tr, sec(4)), Some(Inspecting));
+    assert_eq!(guarded(Inspecting, &tr, sec(4)), None);
 }
 
-// 05 — Replay the same messages through both drivers
-fn replay(driver: Driver) -> Result<Vec<Report>, InputError> {
-    let mut p = Pipeline::new(driver);
-    let mut reports = Vec::new();
-    for m in trip() {
-        if let Some(report) = p.handle(m)? {
-            reports.push(report);
-        }
+fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Option<f64> {
+    if span < Duration::zero() {
+        return None;
     }
-    Ok(reports)
+    let lo = now - span;
+    if lo < since {
+        return None;
+    }
+    let mut r = point(f, tr, lo)?;
+    for t in tr.sample_times_in_window(lo, now) {
+        if t > lo {
+            r = r.min(point(f, tr, t - Duration::nanoseconds(1))?);
+        }
+        r = r.min(point(f, tr, t)?);
+    }
+    Some(r.min(point(f, tr, now)?))
 }
-fn main() -> Result<(), InputError> {
-    for (name, driver) in [
-        ("Selector", selector as Driver),
-        ("Guards", guards as Driver),
+#[test]
+fn reentry() {
+    let tr = yard();
+    let w = Duration::seconds(3);
+    assert_eq!(held(&ready(), &tr, sec(7), w, sec(1)), Some(1.));
+    assert_eq!(held(&ready(), &tr, sec(7), w, sec(6)), None);
+    assert_eq!(held(&ready(), &tr, sec(6), w, sec(1)), Some(-3.));
+}
+
+fn replay(command: bool) -> Result<Vec<(Phase, Option<f64>)>, Error> {
+    let span = Duration::seconds(3);
+    let mut feed = Feed::new(span, 5);
+    let mut p = Idle;
+    let mut since = sec(0);
+    let mut out = vec![];
+    for m in [
+        obs("launch", 1, 1.),
+        obs("mode", 1, 1.),
+        obs(SPEED, 1, 4.),
+        tick(1),
+        obs(SPEED, 4, 0.),
+        obs(DIST, 3, 2.),
+        obs("mode", 3, 2.),
+        tick(3),
+        tick(4),
+        obs("done", 5, 0.),
+        tick(7),
     ] {
-        for r in replay(driver)? {
-            println!(
-                "{name} {}s {:?} {:?} {:?}",
-                r.at, r.visit.phase, r.decision, r.rules
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn run_only_the_active_rules() -> Result<(), InputError> {
-    for driver in [selector as Driver, guards as Driver] {
-        let mut p = Pipeline::new(driver);
-        for m in trip() {
-            let before = p.calls;
-            let expected = match p.handle(m)? {
-                None => 0,
-                Some(r) if r.visit.phase == Inspecting => 3,
-                Some(_) => 1,
-            };
-            assert_eq!(p.calls - before, expected);
-        }
-        assert_eq!(p.calls, 18);
-        let visit = p.visit;
-        let speed = p.h.speed.0.clone();
-        assert_eq!(p.handle(Observe(9, Speed(0))), Err(InputError::Late));
-        assert_eq!(p.handle(Evaluate(9)), Err(InputError::Late));
-        assert_eq!(p.calls, 18);
-        assert_eq!(p.visit, visit);
-        assert_eq!(p.h.speed.0, speed);
-    }
-    Ok(())
-}
-#[test]
-fn bounded_histories_agree_with_full_prefixes() -> Result<(), InputError> {
-    for driver in [selector as Driver, guards as Driver] {
-        let mut p = Pipeline::new(driver);
-        let mut all = History::new();
-        let mut visit = p.visit;
-        for offset in (0..1000).step_by(10) {
-            for message in trip() {
-                match message {
-                    Observe(at, e) => {
-                        let t = at + offset;
-                        p.handle(Observe(t, e))?;
-                        match e {
-                            Mode(v) => all.mode.push(t, v, usize::MAX)?,
-                            Start(v) => all.start.push(t, v, usize::MAX)?,
-                            Distance(v) => all.distance.push(t, v, usize::MAX)?,
-                            Done(v) => all.done.push(t, v, usize::MAX)?,
-                            Speed(v) => all.speed.push(t, v, usize::MAX)?,
-                            Camera(v) => all.camera.push(t, v, usize::MAX)?,
-                        }
-                    }
-                    Evaluate(at) => {
-                        let t = at + offset;
-                        let before = visit.phase;
-                        let decision = driver(&all, visit, t);
-                        if let Change(phase, _) = decision {
-                            visit = Visit { phase, entered: t };
-                        }
-                        let rules = active_rules(&all, visit, t, &mut 0);
-                        assert_eq!(
-                            p.handle(Evaluate(t))?,
-                            Some(Report {
-                                at: t,
-                                before,
-                                visit,
-                                decision,
-                                rules
-                            })
-                        );
-                    }
+        match m {
+            Observe(k, s) => feed.push(k, s)?,
+            Evaluate(t) => {
+                let tr = feed.close(t)?;
+                let next = if command {
+                    select(&tr, t)
+                } else {
+                    guarded(p, &tr, t)
+                };
+                let Some(next) = next else {
+                    out.push((p, None));
+                    continue;
+                };
+                if p != next {
+                    p = next;
+                    since = t;
                 }
-                let h = &p.h;
-                assert!(
-                    [
-                        h.mode.0.len(),
-                        h.start.0.len(),
-                        h.distance.0.len(),
-                        h.done.0.len(),
-                        h.camera.0.len(),
-                        h.speed.0.len()
-                    ]
-                    .into_iter()
-                    .all(|n| n <= LIMIT)
-                );
+                let score = match p {
+                    Idle => None,
+                    Transit => point(&lt(SPEED, 5.), &tr, t),
+                    Inspecting => held(&ready(), &tr, t, span, since),
+                };
+                out.push((p, score));
             }
         }
     }
+    Ok(out)
+}
+fn main() -> Result<(), Error> {
+    for command in [true, false] {
+        println!("command={command} {:?}", replay(command)?);
+    }
     Ok(())
 }
+#[test]
+fn compare() {
+    let a = replay(true).unwrap();
+    let b = replay(false).unwrap();
+    assert_eq!(a[1], (Inspecting, None));
+    assert_eq!(b[1], (Transit, Some(1.)));
+    assert_eq!(a[3], (Inspecting, Some(1.)));
+    assert_eq!(b[3], a[3]);
+}
+
 ```
 
 </details>

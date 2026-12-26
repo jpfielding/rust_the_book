@@ -1,9 +1,8 @@
-# Streaming — Further exercises
+# Further exercises
 
-[Chapters](README.md) · [Complete program](complete.md)
+[Chapters](README.md) · [Complete listing](complete.md)
 
-1. **Numeric selector.** Replace mode with workload. Choose separate rising and falling thresholds. Which previous phase determines the result near a boundary?
-2. **Per-channel budgets.** Give speed five seconds of history and distance two. For flags and mode, keep the last observation at the deadline plus queued future readings. Compare reports against the same unpruned trace.
-3. **Explicit overload.** Fill a queue with future readings. Test a retry after the next close and decide what to do if the first rejected observation has already become late.
-4. **Freshness experiment.** Remove the 5 s speed reading. Which verdicts change when the timer reaches 6 s? Try a delayed camera update after the deadline as well.
-5. **Aircraft handoff.** In the [runtime enum track](../runtime/README.md), identify rules that restart on entry and those that retain history. Compare what happens to the source phase when its guard is pending.
+1. Insert a speed change at 3.5 seconds using Duration::milliseconds. Which checks change? Confirm that a decision at 3 stays identical.
+2. Compare the bounded replay with a second Feed retaining the entire recording. Compare live decisions and margins at every tick. Exclude older evidence outside each requested interval.
+3. Add a nested temporal rule. Derive its required history by adding spans along each nested path and taking the maximum across branches. Extend the evaluator before using it in a guard. The current held helper accepts only instantaneous children.
+4. Inject a burst before the next decision. Verify that Full leaves previously accepted evidence intact. Choose a producer rate bound and queue allowance before increasing capacity.

@@ -58,8 +58,11 @@ enum Source {
 }
 use Source::{RangeFinder, WheelEncoder};
 impl Source {
-    fn channe(self) -> Channel {
-        todo!()
+    fn channel(self) -> Channel {
+        match self {
+            RangeFinder => Distance,
+            WheelEncoder => Speed,
+        }
     }
 }
 #[derive(Debug, Clone, Copy)]
@@ -68,7 +71,10 @@ struct Event {
     sample: Sample,
 }
 fn event(source: Source, at: u64, value: u32) -> Event {
-    todo!()
+    Event {
+        source,
+        sample: Sample { at, value },
+    }
 }
 struct Trace {
     distance: Signal,
@@ -76,10 +82,17 @@ struct Trace {
 }
 impl Trace {
     fn new() -> Self {
-        todo!()
+        Self {
+            distance: Signal::new(Distance),
+            speed: Signal::new(Speed),
+        }
     }
     fn ingest(&mut self, e: Event) -> Result<(), OutOfOrder> {
-        todo!()
+        let signal = match e.source.channel() {
+            Distance => &mut self.distance,
+            Speed => &mut self.speed,
+        };
+        signal.push(e.sample)
     }
 }
 

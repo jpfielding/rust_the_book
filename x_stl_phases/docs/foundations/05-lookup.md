@@ -1,105 +1,84 @@
-# Foundations 05 — Read a signal as of a decision time
+# 05 · Build a guard as a formula
 
-← [04 · Bound each signal’s history](04-history.md) · [Chapters](README.md) · [06 · Combine evidence across signals](06-rules.md) →
+[Back](04-history.md) · [Chapters](README.md) · [Next](06-rules.md)
 
-**What you'll have at the end** — Distinguish missing, fresh and stale evidence without looking ahead.
+Inspection requires distance below 3 and speed below 1. The syntax tree can express that before a phase machine exists.
 
-**Where your code goes** — `x_stl_phases/src/bin/foundations.rs`. Add a second `impl Signal` block.
+## Build in `foundations.rs`
 
-## 1. Pick a time before picking a value
-
-Suppose the coordinator is evaluating second 5. The speed ring contains a reading at 4 and another at 8. A plain “latest value” lookup would use the future. Search backward for the newest sample with `at <= t`. If none qualifies, return `Missing`.
-
-## 2. Give each producer a freshness budget
-
-Use **zero-order hold** between updates, with an expiry. For this exercise distance can be two seconds old and speed one second old. Age equal to the limit is valid. Preserve the actual sample inside `Fresh` or `Stale` so the caller can explain the decision.
-
-| Speed readings | Query | Answer |
-|---|---|---|
-| 4 → 5, 8 → 60 | 3 | Missing |
-| same | 5 | Fresh, observed at 4 |
-| same | 6 | Stale, observed at 4 |
-
-## 3. Respect retention
-
-`Signal::at` answers from retained evidence. After a close, only ask it about times inside that decision’s lookback. A sample just before the left edge may supply the held value. The ring cannot reconstruct arbitrary earlier history.
-
-## Write the code
-
-Add this outline at file scope and fill in each placeholder in the order described above.
-
-```rust
-// 05 — As-of lookup
-#[derive(Debug, PartialEq, Eq)]
-enum Reading {
-    Missing,
-    Stale(Sample),
-    Fresh(Sample),
-}
-impl Signal {
-    fn at(&self, t: u64) -> Reading { todo!() }
-}
-```
+Bring over Op and Formula from the demo. Use Box for a single recursive child and Vec for several. Add lt(channel, bound) and ready() using And. Keep implies as the demo’s derived operation.
 
 ## Check your work
 
-Add the following at file scope. Run the commands from the workspace root.
-
 ```rust
 #[test]
-fn no_future_or_expired_values() -> Result<(), OutOfOrder> {
-    let mut speed = Signal::new(Speed);
-    let s = Sample { at: 4, value: 5 };
-    speed.push(s)?;
-    speed.push(Sample { at: 8, value: 60 })?;
-    assert_eq!(speed.at(3), Reading::Missing);
-    assert_eq!(speed.at(5), Reading::Fresh(s));
-    assert_eq!(speed.at(6), Reading::Stale(s));
-    Ok(())
+fn shape() {
+    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
 }
 ```
 
-```sh
-cargo test -p x_stl_phases --bin foundations
-```
+Run `cargo test -p x_stl_phases --bin foundations`. One guard contains two atomic comparisons.
 
-The same observation is fresh at 5 and stale at 6. The future reading cannot change either answer.
-
-<details><summary>Hint · What to watch for</summary>
-
-Filter out the future before subtracting timestamps. `find` returns a reference and `copied` gives an owned sample.
-
-</details>
-
-<details><summary>Solution · Read a signal as of a decision time</summary>
-
-Keep the tests above. Replace this chapter’s outline with the following implementation.
+<details>
+<summary>Solution · compare after trying</summary>
 
 ```rust
-// 05 — As-of lookup
-#[derive(Debug, PartialEq, Eq)]
-enum Reading {
-    Missing,
-    Stale(Sample),
-    Fresh(Sample),
+/// The comparison operator for an atomic formula.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Gt,
+    Lt,
+    Ge,
+    Le,
 }
-impl Signal {
-    fn at(&self, t: u64) -> Reading {
-        let max_age = match self.channel {
-            Distance => 2,
-            Speed => 1,
-        };
-        match self.samples.iter().rev().find(|s| s.at <= t).copied() {
-            None => Reading::Missing,
-            Some(s) if t - s.at > max_age => Reading::Stale(s),
-            Some(s) => Reading::Fresh(s),
-        }
+
+/// An STL formula is a closed, recursive syntax tree. The variants cover atomic
+/// comparisons, the boolean connectives (negation, conjunction, disjunction), and
+/// the bounded temporal operators (always, eventually). Implication is a derived
+/// operator built from negation and disjunction (see [`implies`]).
+///
+/// Recursive variants box their children so the enum has a finite size.
+#[derive(Clone, Debug)]
+pub enum Formula {
+    /// `channel op bound`, e.g. `speed > 60`.
+    Atom { channel: String, op: Op, bound: f64 },
+    /// Logical negation of a subformula.
+    Not(Box<Formula>),
+    /// Conjunction: satisfied iff every child is satisfied.
+    And(Vec<Formula>),
+    /// Disjunction: satisfied iff at least one child is satisfied.
+    Or(Vec<Formula>),
+    /// `always` over the relative window `[a, b]`: the subformula must hold at
+    /// every sample time in the window.
+    Always {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+    /// `eventually` over the relative window `[a, b]`: the subformula must hold at
+    /// some sample time in the window.
+    Eventually {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+}
+/// `p -> q` is equivalent to `!p || q`.
+pub fn implies(p: Formula, q: Formula) -> Formula {
+    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+}
+fn lt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Lt,
+        bound,
     }
+}
+fn ready() -> Formula {
+    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
 }
 ```
 
 </details>
 
----
-
-← [04 · Bound each signal’s history](04-history.md) · [Chapters](README.md) · [06 · Combine evidence across signals](06-rules.md) →
+[Continue →](06-rules.md)

@@ -1,24 +1,20 @@
-# Build a signal-driven phase monitor
+# Signal-driven phases
 
-**[Start with channels →](foundations/00-channels.md)**
+[Start Foundations](foundations/00-channels.md) · [Original STL demo](../../x_stl_demo/src/main.rs)
 
-A rangefinder reports at second 3. An encoder reading for second 4 has already arrived. Which values may the monitor use at 3? What makes it switch phases at 6 when both sensors are silent?
+Keep the demo’s data model. A Sample records a UTC instant and a value. A Signal holds ordered samples. A Trace maps channel names to signals. Formula computes a signed margin. The phase machine decides which formulas to ask about at each instant.
 
-All four tracks use the same two operations. **Observe** delivers one measurement to its own signal history. **Evaluate** closes a decision time, reads the channels required by the current phase and permits at most one transition. A producer can run ahead without changing an earlier decision.
+## Prepare your practice binary
 
-| Track | Start here | What you build |
-|---|---|---|
-| [Foundations](foundations/README.md) | [00 · Name the channels](foundations/00-channels.md) | Independent producers, per-signal retention, freshness and a timer |
-| [Streaming](streaming/README.md) | [00 · Separate observations from decisions](streaming/00-events.md) | A single mode selector and per-phase guards over the same six signals |
-| [Runtime enum](runtime/README.md) | [00 · Bind three producers](runtime/00-setup.md) | A six-phase flight monitor with timed guards and policy handoffs |
-| [Typestate](typestate/README.md) | [00 · Bind three producers](typestate/00-setup.md) | The same flight with legal transitions checked by Rust |
+From the workspace root run `cargo add chrono@0.4 -p x_stl_phases` once if chrono is missing. The demo is a separate binary crate, so its dependencies and types are local to it. Keep your existing practice work backed up before starting a fresh binary.
 
-## How to work through the chapters
+1. Pick a track below. Work in its own file under `x_stl_phases/src/bin/`.
+2. Add each chapter’s functions and its test at file scope. Keep earlier tests. Cargo supplies the test harness until the last chapter adds main.
+3. Run the chapter check before opening the solution. Each complete listing includes its starting code and tests.
 
-1. Use a separate practice binary per track under `x_stl_phases/src/bin/`. Start with Foundations or [resume at independent producers](foundations/03-trace.md).
-2. Follow each chapter’s numbered edits and run its checkpoint from the workspace root. Keep earlier tests passing. Open a hint before looking at the folded solution.
-3. Compare the [complete programs](../README.md#examples). Both aircraft tracks share the first two chapters. Their transition mechanisms diverge in [chapter 02](typestate/02-transitions.md).
+## Choose a track
 
-## Assumptions to revisit in a live system
-
-Each coordinator owns one subject. Normalize clocks and units before routing. Within a channel the readings arrive in increasing timestamp order. Across channels they can interleave freely up to the buffer limits. A deadline rejects subsequent observations at or before that time. Choosing deadlines, handling overload and aligning clocks are separate concerns from evaluating a rule.
+- [Foundations · Replay a trace](foundations/README.md) — Start with the same types and offline semantics as [x_stl_demo](../../x_stl_demo/src/main.rs).
+- [Streaming · Compare two drivers](streaming/README.md) — Keep the offline evaluator intact.
+- [Runtime · Fly a six-phase route](runtime/README.md) — Use the Streaming feed and the original Formula evaluator.
+- [Typestate · Prove each edge](typestate/README.md) — Restrict legal transitions with marker types.

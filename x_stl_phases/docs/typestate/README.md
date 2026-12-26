@@ -1,24 +1,18 @@
-# Typestate — Coordinate aircraft signals
+# Typestate · Prove each edge
 
-[All tracks](../README.md) · [Begin chapter 00](00-setup.md) · [Flight reference](reference.md)
+[Setup and tracks](../README.md) · [Start chapter 00](00-setup.md)
 
-The altimeter, vertical speed instrument and GPS send readings independently. Only a decision timer asks the monitor to classify the aircraft. At second 13 the aircraft enters departure climb even though the last observation arrived at 11.
+Use the Streaming feed and the original Formula evaluator. Start on the surface. Follow a climb, a descent and a go-around. Compare the two tracks at chapter 02. Only the representation of legal moves changes.
 
-A proof owns the source monitor. A legal move consumes that proof. Unexpected telemetry takes a separate path.
+Write `x_stl_phases/src/bin/typestate.rs`. Run commands from the workspace root.
 
-## Before you start
+- [00 · Name the flight signals](00-setup.md)
+- [01 · Describe targets with Formula](01-signals.md)
+- [02 · Commit one legal edge](02-transitions.md)
+- [03 · Confirm on a timer](03-hysteresis.md)
+- [04 · Switch the active policy](04-policies.md)
+- [05 · Replay the flight](05-flight.md)
 
-Read [Foundations 03](../foundations/03-trace.md) through [07](../foundations/07-phases.md) for the coordination model. Use one binary at `x_stl_phases/src/bin/typestate.rs`. If you already wrote the other aircraft edition, reuse chapters 00 and 01 unchanged. If you started with the older synchronized exercise, keep your formulas and phase IDs. Rebuild the input boundary starting at chapter 00.
+[Completed example](complete.md)
 
-| Chapter | What you build | Rust practice |
-|---|---|---|
-| [00 · Bind three independent producers](00-setup.md) | Separate incoming telemetry from requests to evaluate. | Enums and source bindings |
-| [01 · Keep and query separate histories](01-signals.md) | Evaluate a speed window without borrowing future or stale readings. | VecDeque, BTreeMap, Option |
-| [02 · Require proof for each legal transition](02-transitions.md) | Move an owned monitor across a legal edge only after a decision. | Sealed traits and PhantomData |
-| [03 · Confirm a change on a timer](03-hysteresis.md) | Reject a glitch and confirm takeoff without a new message from a sensor. | Time windows and borrowing |
-| [04 · Choose policies for the visit](04-policies.md) | Separate visit-local checks from continuous rules. | Recursive formulas and gates |
-| [05 · Replay a complete flight](05-flight.md) | Print eight handoffs, a speed violation and a go-around. | Error propagation and reports |
-
-[Folded complete program](complete.md) · [Troubleshooting and extensions](further.md)
-
-Run `cargo test -p x_stl_phases --bin typestate` from the workspace root after each chapter. The practice binary is yours to write. The older Cargo example follows a different input contract.
+[Further exercises](further.md)
