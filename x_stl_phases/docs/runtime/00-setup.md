@@ -1,6 +1,6 @@
 # 00 · Name the flight signals
 
-[Back](README.md) · [Chapters](README.md) · [Next](01-signals.md)
+[Object map](README.md#object-map) · [Chapters](README.md) · [Next](01-signals.md)
 
 A GPS fix and a vertical rate can arrive in either order.
 

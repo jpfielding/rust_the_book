@@ -1,6 +1,6 @@
 # 00 · Name the channels
 
-[Back](README.md) · [Chapters](README.md) · [Next](01-samples.md)
+[Object map](README.md#object-map) · [Chapters](README.md) · [Next](01-samples.md)
 
 A channel is the string used to find a signal. Two devices can publish to different keys without agreeing on a sampling rate.
 
