@@ -6471,6 +6471,9 @@ version = "0.1.0"
 [[package]]
 name = "x_stl_phases"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+]
 
 [[package]]
 name = "x_stl_rnn"

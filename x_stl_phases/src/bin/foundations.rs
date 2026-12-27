@@ -1,133 +1,60 @@
-use std::collections::{BTreeMap, btree_map::Range};
-
 fn main() {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Channel {
-    Distance,
-    Speed,
+use chrono::{DateTime, Duration, Utc};
+use std::collections::HashMap;
+
+const DIST: &str = "distance";
+const SPEED: &str = "speed";
+
+fn sec(n: i64) -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp(n, 0).unwrap()
 }
 
-use Channel::{Distance, Speed};
-
-impl Channel {
-    fn unit(self) -> &'static str {
-        match self {
-            Distance => "m",
-            Speed => "cm/s",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
-    at: u64,
-    value: u32,
-}
-#[derive(Debug, PartialEq, Eq)]
-
-struct OutOfOrder;
-
-struct Signal {
-    channel: Channel,
-    samples: Vec<Sample>,
+    pub t: DateTime<Utc>,
+    pub v: f64,
 }
 
+fn sample(n: i64, v: f64) -> Sample {
+    Sample { t: sec(n), v }
+}
+
+// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
+pub struct Signal(Vec<Sample>);
+/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
 impl Signal {
-    fn new(channel: Channel) -> Self {
-        Self {
-            channel,
-            samples: Vec::new(),
+    pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
+        let s = &self.0;
+        if s.is_empty() {
+            return None;
         }
-    }
-    fn push(&mut self, s: Sample) -> Result<(), OutOfOrder> {
-        if let Some(last) = self.samples.last()
-            && last.at >= s.at
-        {
-            return Err(OutOfOrder);
+        if t < s[0].t {
+            return Some(s[0].v);
         }
-        self.samples.push(s);
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Source {
-    RangeFinder,
-    WheelEncoder,
-}
-use Source::{RangeFinder, WheelEncoder};
-impl Source {
-    fn channel(self) -> Channel {
-        match self {
-            RangeFinder => Distance,
-            WheelEncoder => Speed,
+        let i = s.partition_point(|s| s.t <= t);
+        if i == 0 {
+            return Some(s[0].v);
         }
-    }
-}
-#[derive(Debug, Clone, Copy)]
-struct Event {
-    source: Source,
-    sample: Sample,
-}
-fn event(source: Source, at: u64, value: u32) -> Event {
-    Event {
-        source,
-        sample: Sample { at, value },
-    }
-}
-struct Trace {
-    distance: Signal,
-    speed: Signal,
-}
-impl Trace {
-    fn new() -> Self {
-        Self {
-            distance: Signal::new(Distance),
-            speed: Signal::new(Speed),
-        }
-    }
-    fn ingest(&mut self, e: Event) -> Result<(), OutOfOrder> {
-        let signal = match e.source.channel() {
-            Distance => &mut self.distance,
-            Speed => &mut self.speed,
-        };
-        signal.push(e.sample)
+        Some(s[i - 1].v)
     }
 }
 
 #[test]
-fn units_follow_the_channels() {
-    assert_eq!(Distance.unit(), "m");
-    assert_eq!(Speed.unit(), "cm/s");
+fn clock() {
+    assert_ne!(DIST, SPEED);
+    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
 #[test]
-fn zero_is_an_observation() {
-    let stopped = Sample { at: 5, value: 0 };
-    assert_ne!(Some(stopped), None);
-    assert_eq!(stopped.at, 5);
+fn timestamp() {
+    let x = sample(3, 1.5);
+    assert_eq!((x.t, x.v), (sec(3), 1.5));
 }
 
 #[test]
-fn reject_backwards_time() -> Result<(), OutOfOrder> {
-    let mut speed = Signal::new(Speed);
-    speed.push(Sample { at: 2, value: 30 })?;
-    for at in [2, 1] {
-        assert_eq!(speed.push(Sample { at, value: 5 }), Err(OutOfOrder));
-    }
-    assert_eq!(speed.samples.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn independent_clocks() -> Result<(), OutOfOrder> {
-    let mut trace = Trace::new();
-    trace.ingest(event(WheelEncoder, 4, 5))?;
-    trace.ingest(event(RangeFinder, 3, 2))?;
-    trace.ingest(event(RangeFinder, 4, 1))?;
-    assert_eq!(trace.speed.samples.len(), 1);
-    assert_eq!(trace.distance.samples.len(), 2);
-    assert_eq!(trace.ingest(event(WheelEncoder, 3, 80)), Err(OutOfOrder));
-    Ok(())
+fn hold() {
+    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(3)), Some(4.));
+    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(Signal(vec![]).at(sec(1)), None);
 }
