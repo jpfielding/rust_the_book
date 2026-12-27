@@ -14,7 +14,7 @@ From the workspace root run `cargo add chrono@0.4 -p x_stl_phases` once if chron
 
 ## Choose a track
 
-- [Foundations · Replay a trace](foundations/README.md) — Start with the same types and offline semantics as [x_stl_demo](../../x_stl_demo/src/main.rs).
+- [Foundations · Replay a trace](foundations/README.md) — Start with the same types and formula evaluator as [x_stl_demo](../../x_stl_demo/src/main.rs).
 - [Streaming · Compare two drivers](streaming/README.md) — Keep the offline evaluator intact.
 - [Runtime · Fly a six-phase route](runtime/README.md) — Use the Streaming feed and the original Formula evaluator.
 - [Typestate · Prove each edge](typestate/README.md) — Restrict legal transitions with marker types.

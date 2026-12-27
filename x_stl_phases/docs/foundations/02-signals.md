@@ -6,7 +6,9 @@ The encoder is silent at second 3. Its last reading still describes the interval
 
 ## Build in `foundations.rs`
 
-Wrap Vec<Sample> in Signal. Implement at using partition_point on sorted samples. Match the offline demo, including its first-value fallback. Predict what happens before the first reading. Streaming will remove that fallback.
+Wrap `Vec<Sample>` in `Signal`. Use `partition_point` to count samples at or before `t`. If the count is zero, return `None`. Otherwise the last eligible sample is at index `count - 1`.
+
+This changes one boundary from `x_stl_demo`. Zero-order hold carries observations forward only. Before the first observation there is nothing to hold. A measured zero is still a valid `Some(0.0)`.
 
 ## Check your work
 
@@ -14,13 +16,16 @@ Wrap Vec<Sample> in Signal. Implement at using partition_point on sorted samples
 #[test]
 fn hold() {
     let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(0)), None);
+    assert_eq!(s.at(sec(1)), Some(4.));
     assert_eq!(s.at(sec(3)), Some(4.));
-    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(s.at(sec(4)), Some(0.));
+    assert_eq!(s.at(sec(5)), Some(0.));
     assert_eq!(Signal(vec![]).at(sec(1)), None);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. At 3 the speed is 4. The offline fallback also returns 4 at 0.
+Run `cargo test -p x_stl_phases --bin foundations`. At second 0 the speed is unknown. It holds at 4 from second 1 until the reading at second 4 changes it to zero.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -28,20 +33,16 @@ Run `cargo test -p x_stl_phases --bin foundations`. At 3 the speed is 4. The off
 ```rust
 /// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
 pub struct Signal(pub Vec<Sample>);
-/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
 impl Signal {
+    /// Hold the latest value at or before t. Return None if none exists.
     pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
         let s = &self.0;
         if s.is_empty() {
             return None;
         }
-        if t < s[0].t {
-            return Some(s[0].v);
-        }
-        // First index strictly after t; ZOH value is the one before it.
         let i = s.partition_point(|s| s.t <= t);
         if i == 0 {
-            return Some(s[0].v);
+            return None;
         }
         Some(s[i - 1].v)
     }

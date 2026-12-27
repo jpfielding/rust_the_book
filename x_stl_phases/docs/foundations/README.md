@@ -2,7 +2,7 @@
 
 [Setup and tracks](../README.md) · [Start chapter 00](00-channels.md)
 
-Start with the same types and offline semantics as [x_stl_demo](../../../x_stl_demo/src/main.rs). A rangefinder and an encoder publish at different times. By the end you will use one formula to decide when to start an inspection.
+Start with the same types and formula evaluator as [x_stl_demo](../../../x_stl_demo/src/main.rs). A rangefinder and an encoder publish at different times. By the end you will use one formula to decide when to start an inspection.
 
 ## Object map
 
