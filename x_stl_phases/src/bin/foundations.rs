@@ -28,14 +28,32 @@ impl Signal {
         if s.is_empty() {
             return None;
         }
-        if t < s[0].t {
-            return Some(s[0].v);
-        }
         let i = s.partition_point(|s| s.t <= t);
         if i == 0 {
-            return Some(s[0].v);
+            // zoh: if t < s.t, return None
+            return None;
         }
         Some(s[i - 1].v)
+    }
+}
+
+pub struct Trace(HashMap<String, Signal>);
+
+impl Trace {
+    fn sample_times_in_window(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let mut times: Vec<DateTime<Utc>> = self
+            .0
+            .values()
+            .flat_map(|sig| sig.0.iter().map(|sample| sample.t))
+            .filter(|&t| t >= start && t < end)
+            .collect();
+        times.sort_unstable();
+        times.dedup();
+        times
     }
 }
 
@@ -54,7 +72,32 @@ fn timestamp() {
 #[test]
 fn hold() {
     let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(0)), None);
+    assert_eq!(s.at(sec(1)), Some(4.));
+    assert_eq!(s.at(sec(2)), Some(4.));
     assert_eq!(s.at(sec(3)), Some(4.));
-    assert_eq!(s.at(sec(0)), Some(4.));
+    assert_eq!(s.at(sec(4)), Some(0.));
+    assert_eq!(s.at(sec(5)), Some(0.));
     assert_eq!(Signal(vec![]).at(sec(1)), None);
+}
+
+fn yard() -> Trace {
+    Trace(HashMap::from([
+        (DIST.into(), Signal(vec![sample(3, 2.)])),
+        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+    ]))
+}
+#[test]
+fn independent() {
+    let tr = yard();
+    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
+    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+}
+
+#[test]
+fn union() {
+    assert_eq!(
+        yard().sample_times_in_window(sec(2), sec(4)),
+        vec![sec(3), sec(4)]
+    );
 }
