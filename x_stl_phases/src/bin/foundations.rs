@@ -1,10 +1,29 @@
-fn main() {}
-
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
 
 const DIST: &str = "distance";
 const SPEED: &str = "speed";
+
+fn main() {
+    let mut p = Phase::Transit;
+    for s in evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]).0 {
+        p = advance(p, s.v);
+        println!("{} {p:?}", s.t.timestamp());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    Transit,
+    Inspecting,
+}
+fn advance(p: Phase, r: f64) -> Phase {
+    if p == Phase::Transit && r > 0. {
+        Phase::Inspecting
+    } else {
+        p
+    }
+}
 
 fn sec(n: i64) -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp(n, 0).unwrap()
@@ -220,4 +239,10 @@ fn margins() {
     let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
     assert_eq!(r.at(sec(3)), Some(-3.));
     assert_eq!(r.at(sec(4)), Some(1.));
+}
+
+#[test]
+fn one_edge() {
+    assert_eq!(advance(Phase::Transit, 0.), Phase::Transit);
+    assert_eq!(advance(Phase::Transit, 1.), Phase::Inspecting);
 }
