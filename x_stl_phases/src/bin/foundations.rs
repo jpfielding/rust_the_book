@@ -49,7 +49,7 @@ impl Trace {
             .0
             .values()
             .flat_map(|sig| sig.0.iter().map(|sample| sample.t))
-            .filter(|&t| t >= start && t < end)
+            .filter(|&t| t >= start && t <= end)
             .collect();
         times.sort_unstable();
         times.dedup();
@@ -88,6 +88,67 @@ pub enum Formula {
         f: Box<Formula>,
     },
 }
+
+impl Formula {
+    pub fn robustness(&self, tr: &Trace, t: DateTime<Utc>) -> f64 {
+        match self {
+            Formula::Atom { channel, op, bound } => {
+                let Some(sig) = tr.0.get(channel) else {
+                    return f64::NEG_INFINITY;
+                };
+                let Some(v) = sig.at(t) else {
+                    return f64::NEG_INFINITY;
+                };
+                match op {
+                    Op::Gt | Op::Ge => v - bound,
+                    Op::Lt | Op::Le => bound - v,
+                }
+            }
+            Formula::Not(f) => -f.robustness(tr, t),
+            Formula::And(kids) => kids
+                .iter()
+                .map(|k| k.robustness(tr, t))
+                .fold(f64::INFINITY, f64::min),
+            Formula::Or(kids) => kids
+                .iter()
+                .map(|k| k.robustness(tr, t))
+                .fold(f64::NEG_INFINITY, f64::max),
+            Formula::Always { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::INFINITY, f64::min)
+            }
+            Formula::Eventually { a, b, f } => {
+                let times = tr.sample_times_in_window(t + *a, t + *b);
+                if times.is_empty() {
+                    return f64::NEG_INFINITY;
+                }
+                times
+                    .into_iter()
+                    .map(|tau| f.robustness(tr, tau))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            }
+        }
+    }
+}
+
+/// evaluate the forumula along this trace
+pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Signal {
+    let samples = times
+        .iter()
+        .map(|&t| Sample {
+            t,
+            v: spec.robustness(tr, t),
+        })
+        .collect();
+    Signal(samples)
+}
+
 pub fn implies(p: Formula, q: Formula) -> Formula {
     Formula::Or(vec![Formula::Not(Box::new(p)), q])
 }
@@ -152,4 +213,11 @@ fn union() {
 #[test]
 fn shape() {
     assert!(matches!(ready(), Formula::And(xs) if xs.len()==2));
+}
+
+#[test]
+fn margins() {
+    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
+    assert_eq!(r.at(sec(3)), Some(-3.));
+    assert_eq!(r.at(sec(4)), Some(1.));
 }
