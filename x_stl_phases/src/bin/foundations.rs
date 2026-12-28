@@ -57,6 +57,53 @@ impl Trace {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Op {
+    Gt,
+    Lt,
+    Ge,
+    Le,
+}
+
+#[derive(Clone, Debug)]
+pub enum Formula {
+    /// degenerative case
+    Atom { channel: String, op: Op, bound: f64 },
+    /// logical negation
+    Not(Box<Formula>),
+    /// logical conjunction
+    And(Vec<Formula>),
+    /// logical disjunction
+    Or(Vec<Formula>),
+    /// temparal conjunction
+    Always {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+    // temporal disjunction
+    Eventually {
+        a: Duration,
+        b: Duration,
+        f: Box<Formula>,
+    },
+}
+pub fn implies(p: Formula, q: Formula) -> Formula {
+    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+}
+
+fn lt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Lt,
+        bound,
+    }
+}
+
+fn ready() -> Formula {
+    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+}
+
 #[test]
 fn clock() {
     assert_ne!(DIST, SPEED);
@@ -100,4 +147,9 @@ fn union() {
         yard().sample_times_in_window(sec(2), sec(4)),
         vec![sec(3), sec(4)]
     );
+}
+
+#[test]
+fn shape() {
+    assert!(matches!(ready(), Formula::And(xs) if xs.len()==2));
 }
