@@ -4,6 +4,8 @@
 
 A GPS fix and a vertical rate can arrive in either order.
 
+Use typed transitions to select the same six policy sets as Runtime. At takeoff, watch taxi checks retire, departure checks activate and the standing speed window continue. Compare the flight reports from both tracks.
+
 Read the [dependency setup](../README.md) first.
 
 Reuse Streaming through 01, then bring over fresh, point, gt and held. Leave out the ground vehicle machine. Both flight tracks start with this same code.

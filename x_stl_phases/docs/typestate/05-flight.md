@@ -2,11 +2,14 @@
 
 [Back](04-policies.md) · [Chapters](README.md) · [Next](complete.md)
 
-Run both implementations against identical inputs. The trace is the contract between the instruments and the machine.
+At 22 the aircraft exceeds its departure speed limit. Predict whether that observation changes the phase.
 
 ## Build in `typestate.rs`
 
-Use the fixture in the solution as input. Set the lookback to max(3, 10) and reserve 12 slots per channel. On Observe only push. On Evaluate close, decide once, then score the new phase. Print each report and count changes. Check the speed violation at 22 and the second climb at 53.
+1. Add the input below. Create a feed for the largest window across guards (3 seconds) and policies (10 seconds). Reserve 12 slots per channel for this fixture.
+2. In `run() -> Result<usize, Error>`, start on Surface at 0. Push observations. At each tick, close the trace and call `decide` once. Count changes.
+3. Pass the committed phase and entry time to `report`. Print the time, phase and verdicts. Keep the standing window intact. Return the handoff count and print it from `main`.
+4. Assert that fleet-speed already has history at 13. At 22 departure-speed fails by 15 knots while climb-rate still runs. At 26 both local names change and fleet-speed remains. At 53 the go-around restores the departure set.
 
 ### Replay input
 
@@ -75,7 +78,7 @@ fn route_test() {
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin typestate`. Eight handoffs, ending on Surface at 65.
+Run `cargo test -p x_stl_phases --bin typestate`. Eight changes end on Surface. Compare the two flight tracks line by line.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -97,10 +100,22 @@ fn run() -> Result<usize, Error> {
                 if old != p {
                     changes += 1;
                 }
-                let scores = policy(p, &tr, t);
+                let scores = report(p, &tr, t, entry);
                 println!("{} {p:?} {scores:?}", t.timestamp());
                 if t == sec(22) {
-                    assert_eq!(scores.0, Some(-15.));
+                    assert_eq!(p, DepartureClimb);
+                    assert_eq!(scores[0], ("departure-speed", Some(-15.)));
+                    assert_eq!(scores[1].0, "climb-rate");
+                }
+                if t == sec(13) {
+                    assert_eq!(scores[2].0, "fleet-speed");
+                    assert!(scores[2].1.is_some());
+                }
+                if t == sec(26) {
+                    assert_eq!(
+                        scores.iter().map(|v| v.0).collect::<Vec<_>>(),
+                        vec!["enroute-speed", "climb-ceiling", "fleet-speed"]
+                    );
                 }
                 if t == sec(53) {
                     assert_eq!(p, DepartureClimb);

@@ -4,6 +4,8 @@
 
 A channel is the string used to find a signal. Two devices can publish to different keys without agreeing on a sampling rate.
 
+Use the familiar STL objects to build two policy sets. When the vehicle stops, replace travel checks with camera checks and keep separate results for speed and range.
+
 Read the [dependency setup](../README.md) first.
 
 ## Build in `foundations.rs`

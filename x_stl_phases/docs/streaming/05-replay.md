@@ -1,12 +1,24 @@
 # 05 · Replay both drivers
 
-[Back](04-windows.md) · [Chapters](README.md) · [Next](complete.md)
+[Back](04b-policies.md) · [Chapters](README.md) · [Next](complete.md)
 
-The operator requests inspection a second before the vehicle stops. See which rule each driver actually runs.
+Predict which policy names will appear at second 3. Both drivers see exactly the same trace.
 
 ## Build in `streaming.rs`
 
-Write replay(bool) to create one feed per run. At each tick choose select or guarded, record entry time on change and evaluate only the destination policy. Skip policy work on an unknown driver result. Print both reports. Use a three-second inspection hold and an instantaneous transit speed cap.
+1. Write `replay(command: bool)` returning `Result<Vec<(Time, Phase, Vec<Verdict>)>, Error>`. Start Idle at 0. The longest window across all sets is three seconds. Use five slots per channel under the chapter 01 rate assumption.
+2. Send these messages in the listed arrival order. Queue the speed at 4 before closing 3 to exercise causal lookup.
+
+| Arrivals as channel(time, value) | Then evaluate at |
+|---|---|
+| launch(1, 1), mode(1, 1), speed(1, 4) | 1 |
+| speed(4, 0), distance(3, 2), mode(3, 2) | 3, then 4 |
+| done(5, 0) | 7 |
+
+3. Push each observation. At each tick, close the trace and use `select` for the command run or `guarded` for the sensor run. Update phase and entry time only on a confirmed change.
+4. Pass the driver’s option to `report`. Record the time, remembered phase and named verdicts. Keep all channels buffered through handoffs. In `main`, print both runs.
+
+At 3, the commanded run retires both travel checks immediately. The sensor run waits until 4. At 7 both visits have enough history to check steadiness.
 
 ## Check your work
 
@@ -15,20 +27,42 @@ Write replay(bool) to create one feed per run. At each tick choose select or gua
 fn compare() {
     let a = replay(true).unwrap();
     let b = replay(false).unwrap();
-    assert_eq!(a[1], (Inspecting, None));
-    assert_eq!(b[1], (Transit, Some(1.)));
-    assert_eq!(a[3], (Inspecting, Some(1.)));
-    assert_eq!(b[3], a[3]);
+    assert_eq!(
+        a[1],
+        (
+            sec(3),
+            Inspecting,
+            vec![
+                ("close-up", Some(-0.5)),
+                ("steady", None),
+                ("speed-limit", Some(4.))
+            ]
+        )
+    );
+    assert_eq!(
+        b[1],
+        (
+            sec(3),
+            Transit,
+            vec![
+                ("travel-speed", Some(1.)),
+                ("travel-range", Some(8.)),
+                ("speed-limit", Some(4.))
+            ]
+        )
+    );
+    assert_eq!(a[3], b[3]);
+    assert_eq!(a[3].2[1], ("steady", Some(0.5)));
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin streaming`. At 3 the drivers disagree. At 7 both report Inspecting with margin +1.
+Run `cargo test -p x_stl_phases --bin streaming`. Both runs end with a failed close-up check, a passing steady check and a passing speed-limit check.
 
 <details>
 <summary>Solution · compare after trying</summary>
 
 ```rust
-fn replay(command: bool) -> Result<Vec<(Phase, Option<f64>)>, Error> {
+fn replay(command: bool) -> Result<Vec<(Time, Phase, Vec<Verdict>)>, Error> {
     let span = Duration::seconds(3);
     let mut feed = Feed::new(span, 5);
     let mut p = Idle;
@@ -56,20 +90,13 @@ fn replay(command: bool) -> Result<Vec<(Phase, Option<f64>)>, Error> {
                 } else {
                     guarded(p, &tr, t)
                 };
-                let Some(next) = next else {
-                    out.push((p, None));
-                    continue;
-                };
-                if p != next {
-                    p = next;
-                    since = t;
+                if let Some(target) = next {
+                    if p != target {
+                        p = target;
+                        since = t;
+                    }
                 }
-                let score = match p {
-                    Idle => None,
-                    Transit => point(&lt(SPEED, 5.), &tr, t),
-                    Inspecting => held(&ready(), &tr, t, span, since),
-                };
-                out.push((p, score));
+                out.push((t, p, report(next, &tr, t, since)));
             }
         }
     }

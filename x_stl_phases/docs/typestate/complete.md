@@ -8,7 +8,6 @@ Run `cargo run -p x_stl_phases --bin typestate` after finishing the chapters. Ei
 <summary>Full program and tests</summary>
 
 ```rust
-
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
 const DIST: &str = "distance";
@@ -524,25 +523,94 @@ fn timer() {
     assert_eq!(e, sec(13));
 }
 
-fn policy(p: Phase, tr: &Trace, t: Time) -> (Option<f64>, Option<f64>) {
-    let cap = match p {
-        Surface => 45.,
-        DepartureClimb | TerminalApproach => 250.,
-        _ => 500.,
+struct Policy {
+    name: &'static str,
+    formula: Formula,
+    window: Option<Duration>,
+}
+impl Policy {
+    fn now(name: &'static str, formula: Formula) -> Self {
+        Self {
+            name,
+            formula,
+            window: None,
+        }
+    }
+    fn over(name: &'static str, formula: Formula, seconds: i64) -> Self {
+        Self {
+            name,
+            formula,
+            window: Some(Duration::seconds(seconds)),
+        }
+    }
+}
+type Verdict = (&'static str, Option<f64>);
+fn check(rule: Policy, tr: &Trace, t: Time, start: Time) -> Verdict {
+    let margin = match rule.window {
+        None => point(&rule.formula, tr, t),
+        Some(span) => held(&rule.formula, tr, t, span, start),
     };
-    (
-        point(&lt(GS, cap), tr, t),
-        held(&lt(GS, 500.), tr, t, Duration::seconds(10), sec(0)),
-    )
+    (rule.name, margin)
+}
+
+fn policies(p: Phase) -> Vec<Policy> {
+    match p {
+        Surface => vec![
+            Policy::now("taxi-speed", lt(GS, 45.)),
+            Policy::now("ground-height", lt(ALT, 50.)),
+        ],
+        DepartureClimb => vec![
+            Policy::now("departure-speed", lt(GS, 250.)),
+            Policy::now("climb-rate", gt(RATE, 500.)),
+        ],
+        EnrouteClimb => vec![
+            Policy::now("enroute-speed", lt(GS, 500.)),
+            Policy::now("climb-ceiling", lt(RATE, 2500.)),
+        ],
+        Cruise => vec![
+            Policy::now("cruise-speed", lt(GS, 480.)),
+            Policy::now("level", Formula::And(vec![gt(RATE, -100.), lt(RATE, 100.)])),
+        ],
+        EnrouteDescent => vec![
+            Policy::now("descent-speed", lt(GS, 450.)),
+            Policy::now("sink-limit", gt(RATE, -2000.)),
+        ],
+        TerminalApproach => vec![
+            Policy::now("approach-speed", lt(GS, 250.)),
+            Policy::now("approach-sink", gt(RATE, -900.)),
+        ],
+    }
+}
+fn report(p: Phase, tr: &Trace, t: Time, entry: Time) -> Vec<Verdict> {
+    let mut out: Vec<_> = policies(p)
+        .into_iter()
+        .map(|r| check(r, tr, t, entry))
+        .collect();
+    out.push(check(
+        Policy::over("fleet-speed", lt(GS, 500.), 10),
+        tr,
+        t,
+        sec(0),
+    ));
+    out
 }
 #[test]
 fn handoff() {
+    let mut tr = departure();
     assert_eq!(
-        policy(DepartureClimb, &departure(), sec(13)),
-        (Some(100.), None)
+        report(DepartureClimb, &tr, sec(13), sec(13)),
+        vec![
+            ("departure-speed", Some(100.)),
+            ("climb-rate", Some(700.)),
+            ("fleet-speed", None)
+        ]
+    );
+    tr.0.remove(GS);
+    assert_eq!(
+        report(DepartureClimb, &tr, sec(13), sec(13))[1],
+        ("climb-rate", Some(700.))
     );
 }
-
 fn flight() -> Vec<Message> {
     vec![
         obs("gs", 0, 20.),
@@ -613,10 +681,22 @@ fn run() -> Result<usize, Error> {
                 if old != p {
                     changes += 1;
                 }
-                let scores = policy(p, &tr, t);
+                let scores = report(p, &tr, t, entry);
                 println!("{} {p:?} {scores:?}", t.timestamp());
                 if t == sec(22) {
-                    assert_eq!(scores.0, Some(-15.));
+                    assert_eq!(p, DepartureClimb);
+                    assert_eq!(scores[0], ("departure-speed", Some(-15.)));
+                    assert_eq!(scores[1].0, "climb-rate");
+                }
+                if t == sec(13) {
+                    assert_eq!(scores[2].0, "fleet-speed");
+                    assert!(scores[2].1.is_some());
+                }
+                if t == sec(26) {
+                    assert_eq!(
+                        scores.iter().map(|v| v.0).collect::<Vec<_>>(),
+                        vec!["enroute-speed", "climb-ceiling", "fleet-speed"]
+                    );
                 }
                 if t == sec(53) {
                     assert_eq!(p, DepartureClimb);
@@ -634,7 +714,6 @@ fn main() -> Result<(), Error> {
 fn route_test() {
     assert_eq!(run().unwrap(), 8);
 }
-
 ```
 
 </details>

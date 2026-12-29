@@ -1,12 +1,12 @@
 # 07 · Make the first transition
 
-[Back](06-rules.md) · [Chapters](README.md) · [Next](complete.md)
+[Back](06-rules.md) · [Chapters](README.md) · [Next](08-policies.md)
 
 A formula answers a question at one instant. A phase remembers the decision between instants.
 
 ## Build in `foundations.rs`
 
-Define Phase with Transit and Inspecting. Write advance(phase, margin) with just one legal edge. In main, replay the two known decision times and print the phase after each. Keep the formula independent of the machine.
+Define Phase with Transit and Inspecting. Write advance(phase, margin) with just one legal edge. Leave `main` for the policy replay in chapter 08. Keep the formula independent of the machine.
 
 ## Check your work
 
@@ -18,7 +18,7 @@ fn one_edge() {
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. 3 Transit, then 4 Inspecting.
+Run `cargo test -p x_stl_phases --bin foundations`. A zero margin keeps Transit. A positive one starts inspection.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -36,15 +36,9 @@ fn advance(p: Phase, r: f64) -> Phase {
         p
     }
 }
-fn main() {
-    let mut p = Phase::Transit;
-    for s in evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]).0 {
-        p = advance(p, s.v);
-        println!("{} {p:?}", s.t.timestamp());
-    }
-}
+
 ```
 
 </details>
 
-[Continue →](complete.md)
+[Continue →](08-policies.md)

@@ -2,13 +2,12 @@
 
 [Chapters](README.md) · [All tracks](../README.md)
 
-Run `cargo run -p x_stl_phases --bin streaming` after finishing the chapters. At 3 the drivers disagree. At 7 both report Inspecting with margin +1.
+Run `cargo run -p x_stl_phases --bin streaming` after finishing the chapters. At 3 the drivers disagree. At 7 both report close-up −0.5, steady +0.5 and speed-limit +8.
 
 <details>
 <summary>Full program and tests</summary>
 
 ```rust
-
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
 const DIST: &str = "distance";
@@ -428,7 +427,87 @@ fn reentry() {
     assert_eq!(held(&ready(), &tr, sec(6), w, sec(1)), Some(-3.));
 }
 
-fn replay(command: bool) -> Result<Vec<(Phase, Option<f64>)>, Error> {
+struct Policy {
+    name: &'static str,
+    formula: Formula,
+    window: Option<Duration>,
+}
+impl Policy {
+    fn now(name: &'static str, formula: Formula) -> Self {
+        Self {
+            name,
+            formula,
+            window: None,
+        }
+    }
+    fn over(name: &'static str, formula: Formula, seconds: i64) -> Self {
+        Self {
+            name,
+            formula,
+            window: Some(Duration::seconds(seconds)),
+        }
+    }
+}
+type Verdict = (&'static str, Option<f64>);
+fn check(rule: Policy, tr: &Trace, t: Time, start: Time) -> Verdict {
+    let margin = match rule.window {
+        None => point(&rule.formula, tr, t),
+        Some(span) => held(&rule.formula, tr, t, span, start),
+    };
+    (rule.name, margin)
+}
+
+fn policies(p: Phase) -> Vec<Policy> {
+    match p {
+        Idle => vec![
+            Policy::now("parked", lt(SPEED, 0.5)),
+            Policy::now("idle-range", lt(DIST, 10.)),
+        ],
+        Transit => vec![
+            Policy::now("travel-speed", lt(SPEED, 5.)),
+            Policy::now("travel-range", lt(DIST, 10.)),
+        ],
+        Inspecting => vec![
+            Policy::now("close-up", lt(DIST, 1.5)),
+            Policy::over("steady", lt(SPEED, 0.5), 3),
+        ],
+    }
+}
+fn report(active: Option<Phase>, tr: &Trace, t: Time, entry: Time) -> Vec<Verdict> {
+    let mut out: Vec<_> = active
+        .into_iter()
+        .flat_map(policies)
+        .map(|r| check(r, tr, t, entry))
+        .collect();
+    out.push(check(
+        Policy::now("speed-limit", lt(SPEED, 8.)),
+        tr,
+        t,
+        sec(0),
+    ));
+    out
+}
+#[test]
+fn sets() {
+    let tr = yard();
+    assert_eq!(
+        report(Some(Inspecting), &tr, sec(4), sec(4)),
+        vec![
+            ("close-up", Some(-0.5)),
+            ("steady", None),
+            ("speed-limit", Some(8.))
+        ]
+    );
+    assert_eq!(
+        report(None, &tr, sec(4), sec(4)),
+        vec![("speed-limit", Some(8.))]
+    );
+    assert_eq!(
+        report(Some(Transit), &tr, sec(1), sec(1))[1],
+        ("travel-range", None)
+    );
+}
+fn replay(command: bool) -> Result<Vec<(Time, Phase, Vec<Verdict>)>, Error> {
     let span = Duration::seconds(3);
     let mut feed = Feed::new(span, 5);
     let mut p = Idle;
@@ -456,20 +535,13 @@ fn replay(command: bool) -> Result<Vec<(Phase, Option<f64>)>, Error> {
                 } else {
                     guarded(p, &tr, t)
                 };
-                let Some(next) = next else {
-                    out.push((p, None));
-                    continue;
-                };
-                if p != next {
-                    p = next;
-                    since = t;
+                if let Some(target) = next {
+                    if p != target {
+                        p = target;
+                        since = t;
+                    }
                 }
-                let score = match p {
-                    Idle => None,
-                    Transit => point(&lt(SPEED, 5.), &tr, t),
-                    Inspecting => held(&ready(), &tr, t, span, since),
-                };
-                out.push((p, score));
+                out.push((t, p, report(next, &tr, t, since)));
             }
         }
     }
@@ -485,12 +557,33 @@ fn main() -> Result<(), Error> {
 fn compare() {
     let a = replay(true).unwrap();
     let b = replay(false).unwrap();
-    assert_eq!(a[1], (Inspecting, None));
-    assert_eq!(b[1], (Transit, Some(1.)));
-    assert_eq!(a[3], (Inspecting, Some(1.)));
-    assert_eq!(b[3], a[3]);
+    assert_eq!(
+        a[1],
+        (
+            sec(3),
+            Inspecting,
+            vec![
+                ("close-up", Some(-0.5)),
+                ("steady", None),
+                ("speed-limit", Some(4.))
+            ]
+        )
+    );
+    assert_eq!(
+        b[1],
+        (
+            sec(3),
+            Transit,
+            vec![
+                ("travel-speed", Some(1.)),
+                ("travel-range", Some(8.)),
+                ("speed-limit", Some(4.))
+            ]
+        )
+    );
+    assert_eq!(a[3], b[3]);
+    assert_eq!(a[3].2[1], ("steady", Some(0.5)));
 }
-
 ```
 
 </details>

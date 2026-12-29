@@ -8,7 +8,6 @@ Run `cargo run -p x_stl_phases --bin foundations` after finishing the chapters. 
 <summary>Full program and tests</summary>
 
 ```rust
-
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
 const DIST: &str = "distance";
@@ -255,19 +254,68 @@ fn advance(p: Phase, r: f64) -> Phase {
         p
     }
 }
-fn main() {
-    let mut p = Phase::Transit;
-    for s in evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]).0 {
-        p = advance(p, s.v);
-        println!("{} {p:?}", s.t.timestamp());
-    }
-}
 #[test]
 fn one_edge() {
     assert_eq!(advance(Phase::Transit, 0.), Phase::Transit);
     assert_eq!(advance(Phase::Transit, 1.), Phase::Inspecting);
 }
 
+struct Policy {
+    name: &'static str,
+    formula: Formula,
+}
+fn policies(p: Phase) -> Vec<Policy> {
+    match p {
+        Phase::Transit => vec![
+            Policy {
+                name: "travel-speed",
+                formula: lt(SPEED, 5.),
+            },
+            Policy {
+                name: "travel-range",
+                formula: lt(DIST, 10.),
+            },
+        ],
+        Phase::Inspecting => vec![
+            Policy {
+                name: "steady",
+                formula: lt(SPEED, 0.5),
+            },
+            Policy {
+                name: "close-up",
+                formula: lt(DIST, 1.5),
+            },
+        ],
+    }
+}
+fn report(p: Phase, tr: &Trace, t: DateTime<Utc>) -> Vec<(&'static str, f64)> {
+    policies(p)
+        .into_iter()
+        .map(|rule| (rule.name, rule.formula.robustness(tr, t)))
+        .collect()
+}
+fn main() {
+    let tr = yard();
+    let mut p = Phase::Transit;
+    for s in evaluate_along(&ready(), &tr, &[sec(3), sec(4)]).0 {
+        p = advance(p, s.v);
+        println!("{} {p:?} {:?}", s.t.timestamp(), report(p, &tr, s.t));
+    }
+}
+#[test]
+fn switch_sets() {
+    let tr = yard();
+    let p = Phase::Transit;
+    assert_eq!(
+        report(p, &tr, sec(3)),
+        vec![("travel-speed", 1.), ("travel-range", 8.)]
+    );
+    let next = advance(p, ready().robustness(&tr, sec(4)));
+    assert_eq!(
+        report(next, &tr, sec(4)),
+        vec![("steady", 0.5), ("close-up", -0.5)]
+    );
+}
 ```
 
 </details>

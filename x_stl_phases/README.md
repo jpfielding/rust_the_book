@@ -1,8 +1,8 @@
-# Signal-driven phases
+# Signal-driven policy sets
 
-**[Setup and first steps](docs/README.md) · [Browse all four tracks](docs/README.md)**
+**[Start Foundations](docs/foundations/README.md) · [Browse all four tracks](docs/README.md)**
 
-Write your monitor under `src/bin/`. Each sender updates its own signal. In the live tracks a separate timer decides when to evaluate the current phase and its rules.
+Which policies apply right now? Use a mode signal or a transition guard to select a phase. Run its named checks against the same trace and keep a separate verdict for each. Write your monitor under `src/bin/`.
 
 ## Examples
 
@@ -10,10 +10,10 @@ Each guide ends with a folded, complete program. Use the matching binary name wi
 
 | Guide | Completed code | What to look for |
 |---|---|---|
-| [Foundations](docs/foundations/README.md) | [Coordinator](docs/foundations/complete.md) | Two independent sensors and a formula-driven transition |
-| [Streaming](docs/streaming/README.md) | [Two drivers](docs/streaming/complete.md) | One mode signal versus state-specific guards |
-| [Runtime enum](docs/runtime/README.md) | [Flight replay](docs/runtime/complete.md) | A timer confirms takeoff at second 13 |
-| [Typestate](docs/typestate/README.md) | [Typed flight replay](docs/typestate/complete.md) | Marker types restrict legal transitions |
+| [Foundations](docs/foundations/README.md) | [Coordinator](docs/foundations/complete.md) | Travel checks give way to camera checks |
+| [Streaming](docs/streaming/README.md) | [Two drivers](docs/streaming/complete.md) | Two drivers select different sets at second 3 |
+| [Runtime enum](docs/runtime/README.md) | [Flight replay](docs/runtime/complete.md) | Six sets share a continuous speed check |
+| [Typestate](docs/typestate/README.md) | [Typed flight replay](docs/typestate/complete.md) | Typed transitions reproduce the same policy reports |
 
 For example, after completing Streaming, run these commands from the workspace root.
 

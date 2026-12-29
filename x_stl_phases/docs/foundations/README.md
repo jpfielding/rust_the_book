@@ -2,7 +2,7 @@
 
 [Setup and tracks](../README.md) · [Start chapter 00](00-channels.md)
 
-Start with the same types and formula evaluator as [x_stl_demo](../../../x_stl_demo/src/main.rs). A rangefinder and an encoder publish at different times. By the end you will use one formula to decide when to start an inspection.
+Use the familiar [STL objects](../../../x_stl_demo/src/main.rs) to build two policy sets. When the vehicle stops, replace travel checks with camera checks and keep separate results for speed and range.
 
 ## Object map
 
@@ -23,6 +23,10 @@ evaluate_along(formula, trace, times)
               │ for each sample
               ▼
 advance(current phase, margin) → next Phase
+                  ↓
+report(phase, trace, t) → policies(phase)
+                  ↓
+       (name, margin) per formula
 ```
 
 Follow the speed reading through the diagram. At second 3 the speed margin is −3. At second 4 it rises to +1, and the machine enters Inspecting.
@@ -39,5 +43,6 @@ Write `x_stl_phases/src/bin/foundations.rs`. Run commands from the workspace roo
 - [05 · Build a guard as a formula](05-lookup.md)
 - [06 · Compute robustness](06-rules.md)
 - [07 · Make the first transition](07-phases.md)
+- [08 · Activate a set of named policies](08-policies.md)
 
 [Completed example](complete.md)

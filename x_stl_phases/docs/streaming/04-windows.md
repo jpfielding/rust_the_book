@@ -1,6 +1,6 @@
 # 04 · Size history for a held guard
 
-[Back](03-guards.md) · [Chapters](README.md) · [Next](05-replay.md)
+[Back](03-guards.md) · [Chapters](README.md) · [Next](04b-policies.md)
 
 A timer can confirm a condition during silence. For a three-second hold ending at 7, include the value held at 4 even if nothing arrived there.
 
@@ -50,4 +50,4 @@ fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Opti
 
 </details>
 
-[Continue →](05-replay.md)
+[Continue →](04b-policies.md)

@@ -4,9 +4,11 @@
 
 A producer can run ahead. The decision at 3 must exclude a speed observation stamped 4.
 
+Run the same policy sets twice. A mode signal chooses the first run’s active set. Sensor guards choose the second run’s set. A standing speed check runs in both.
+
 Read the [dependency setup](../README.md) first.
 
-Reuse Foundations 00–06, including the tests. Leave out its phase and main.
+Reuse Foundations 00–06, including the tests. Leave out chapters 07 and 08. You will extend their policy model with optional margins and windows.
 
 <details>
 <summary>Starting code · expand if starting here</summary>

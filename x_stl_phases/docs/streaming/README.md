@@ -2,7 +2,7 @@
 
 [Setup and tracks](../README.md) · [Start chapter 00](00-events.md)
 
-Keep the offline evaluator intact. Feed it a bounded Trace at each decision. Replay the same observations twice to see when a mode command and a sensor guard disagree.
+Run the same policy sets twice. A mode signal chooses the first run’s active set. Sensor guards choose the second run’s set. A standing speed check runs in both.
 
 ## Object map
 
@@ -20,11 +20,13 @@ Message::Evaluate(t)      │
                     │ choose one driver per replay
                     ▼
               Option<Phase>
-                ├─ None → keep phase, skip scoring
-                └─ Some → score the selected phase
-                            ├─ Idle       → no rule
-                            ├─ Transit    → point()
-                            └─ Inspecting → held()
+                    ↓
+       report(active, trace, t, entry)
+         ├─ Some → policies(phase) → two local checks
+         ├─ None → skip local checks
+         └─ always → speed-limit
+                    ↓
+             Vec<Verdict>
 ```
 
 Trace the decision at second 3 through each branch. The command selects Inspecting. The sensor guard keeps Transit because the speed sample stamped 4 is still in the queue.
@@ -38,6 +40,7 @@ Write `x_stl_phases/src/bin/streaming.rs`. Run commands from the workspace root.
 - [02 · Select a phase with one signal](02-selector.md)
 - [03 · Give each phase a guard](03-guards.md)
 - [04 · Size history for a held guard](04-windows.md)
+- [04b · Share policy sets across drivers](04b-policies.md)
 - [05 · Replay both drivers](05-replay.md)
 
 [Completed example](complete.md)
