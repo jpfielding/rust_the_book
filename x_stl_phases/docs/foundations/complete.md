@@ -1,8 +1,8 @@
-# Foundations · Replay a trace · Completed example
+# Foundations · Complete town drive example
 
-[Chapters](README.md) · [All tracks](../README.md)
+[Chapters](README.md) · [Visual guide](../visual-guide.md)
 
-Run `cargo run -p x_stl_phases --bin foundations` after finishing the chapters. 3 Transit, then 4 Inspecting.
+Run `cargo run -p x_stl_phases --bin foundations` from the workspace root after finishing the chapters. At 2 red-stop fails. At 4 it passes in the same phase.
 
 <details>
 <summary>Full program and tests</summary>
@@ -10,14 +10,15 @@ Run `cargo run -p x_stl_phases --bin foundations` after finishing the chapters. 
 ```rust
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
-const DIST: &str = "distance";
+const RED: &str = "red";
 const SPEED: &str = "speed";
 fn sec(n: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(n, 0).unwrap()
 }
+
 #[test]
 fn clock() {
-    assert_ne!(DIST, SPEED);
+    assert_ne!(RED, SPEED);
     assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
@@ -30,6 +31,7 @@ pub struct Sample {
 fn sample(n: i64, v: f64) -> Sample {
     Sample { t: sec(n), v }
 }
+
 #[test]
 fn timestamp() {
     let x = sample(3, 1.5);
@@ -52,6 +54,7 @@ impl Signal {
         Some(s[i - 1].v)
     }
 }
+
 #[test]
 fn hold() {
     let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
@@ -65,17 +68,26 @@ fn hold() {
 
 /// A trace is a mapping from channel names to signals.
 pub struct Trace(pub HashMap<String, Signal>);
-fn yard() -> Trace {
+fn street() -> Trace {
     Trace(HashMap::from([
-        (DIST.into(), Signal(vec![sample(3, 2.)])),
-        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+        (
+            SPEED.into(),
+            Signal(vec![sample(0, 20.), sample(1, 4.), sample(3, 0.)]),
+        ),
+        (RED.into(), Signal(vec![sample(0, 1.)])),
+        (
+            "at_light".into(),
+            Signal(vec![sample(0, 0.), sample(2, 1.)]),
+        ),
     ]))
 }
+
 #[test]
 fn independent() {
-    let tr = yard();
-    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
-    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+    let tr = street();
+    assert_eq!(tr.0[SPEED].at(sec(2)), Some(4.));
+    assert_eq!(tr.0[RED].at(sec(2)), Some(1.));
+    assert_eq!(tr.0["at_light"].at(sec(2)), Some(1.));
 }
 
 /// Returns a sorted list of all sample times in the trace that are within the given time window.
@@ -96,11 +108,12 @@ impl Trace {
         out
     }
 }
+
 #[test]
 fn union() {
     assert_eq!(
-        yard().sample_times_in_window(sec(2), sec(4)),
-        vec![sec(3), sec(4)]
+        street().sample_times_in_window(sec(0), sec(4)),
+        vec![sec(0), sec(1), sec(2), sec(3)]
     );
 }
 
@@ -155,12 +168,13 @@ fn lt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
-fn ready() -> Formula {
-    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+fn red_stop() -> Formula {
+    Formula::Or(vec![lt(RED, 0.5), lt(SPEED, 0.5)])
 }
+
 #[test]
 fn shape() {
-    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+    assert!(matches!(red_stop(),Formula::Or(xs) if xs.len()==2));
 }
 
 impl Formula {
@@ -235,85 +249,63 @@ pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Si
         .collect();
     Signal(samples)
 }
+
 #[test]
 fn margins() {
-    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
-    assert_eq!(r.at(sec(3)), Some(-3.));
-    assert_eq!(r.at(sec(4)), Some(1.));
+    let s = evaluate_along(&red_stop(), &street(), &[sec(2), sec(4)]);
+    assert_eq!(s.at(sec(2)), Some(-0.5));
+    assert_eq!(s.at(sec(4)), Some(0.5));
 }
 
-#[derive(Debug, PartialEq, Copy, Clone)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
-    Transit,
-    Inspecting,
+    Town,
+    StopLight,
 }
-fn advance(p: Phase, r: f64) -> Phase {
-    if p == Phase::Transit && r > 0. {
-        Phase::Inspecting
+fn advance(p: Phase, tr: &Trace, t: DateTime<Utc>) -> Phase {
+    if p == Phase::Town
+        && tr
+            .0
+            .get("at_light")
+            .and_then(|s| s.at(t))
+            .is_some_and(|x| x > 0.5)
+    {
+        Phase::StopLight
     } else {
         p
     }
 }
+
 #[test]
-fn one_edge() {
-    assert_eq!(advance(Phase::Transit, 0.), Phase::Transit);
-    assert_eq!(advance(Phase::Transit, 1.), Phase::Inspecting);
+fn enter() {
+    assert_eq!(advance(Phase::Town, &street(), sec(2)), Phase::StopLight);
 }
 
-struct Policy {
-    name: &'static str,
-    formula: Formula,
-}
-fn policies(p: Phase) -> Vec<Policy> {
-    match p {
-        Phase::Transit => vec![
-            Policy {
-                name: "travel-speed",
-                formula: lt(SPEED, 5.),
-            },
-            Policy {
-                name: "travel-range",
-                formula: lt(DIST, 10.),
-            },
-        ],
-        Phase::Inspecting => vec![
-            Policy {
-                name: "steady",
-                formula: lt(SPEED, 0.5),
-            },
-            Policy {
-                name: "close-up",
-                formula: lt(DIST, 1.5),
-            },
-        ],
-    }
-}
 fn report(p: Phase, tr: &Trace, t: DateTime<Utc>) -> Vec<(&'static str, f64)> {
-    policies(p)
+    let local = match p {
+        Phase::Town => ("town-speed", lt(SPEED, 25.)),
+        Phase::StopLight => ("red-stop", red_stop()),
+    };
+    [local, ("moving-limit", lt(SPEED, 75.))]
         .into_iter()
-        .map(|rule| (rule.name, rule.formula.robustness(tr, t)))
+        .map(|(name, f)| (name, f.robustness(tr, t)))
         .collect()
 }
 fn main() {
-    let tr = yard();
-    let mut p = Phase::Transit;
-    for s in evaluate_along(&ready(), &tr, &[sec(3), sec(4)]).0 {
-        p = advance(p, s.v);
-        println!("{} {p:?} {:?}", s.t.timestamp(), report(p, &tr, s.t));
+    let tr = street();
+    let mut p = Phase::Town;
+    for n in [0, 2, 4] {
+        let t = sec(n);
+        p = advance(p, &tr, t);
+        println!("{n} {p:?} {:?}", report(p, &tr, t));
     }
 }
+
 #[test]
-fn switch_sets() {
-    let tr = yard();
-    let p = Phase::Transit;
+fn handoff() {
     assert_eq!(
-        report(p, &tr, sec(3)),
-        vec![("travel-speed", 1.), ("travel-range", 8.)]
-    );
-    let next = advance(p, ready().robustness(&tr, sec(4)));
-    assert_eq!(
-        report(next, &tr, sec(4)),
-        vec![("steady", 0.5), ("close-up", -0.5)]
+        report(Phase::StopLight, &street(), sec(2)),
+        vec![("red-stop", -0.5), ("moving-limit", 71.)]
     );
 }
 ```

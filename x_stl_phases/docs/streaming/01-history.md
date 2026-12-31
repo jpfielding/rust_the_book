@@ -1,14 +1,23 @@
-# 01 · Bound arrivals and take a trace snapshot
+# 01 · Keep one ring per channel
 
 [Back](00-events.md) · [Chapters](README.md) · [Next](02-selector.md)
 
-Keep one ring per channel at the input. A small copy at each decision lets the original Vec-based evaluator stay unchanged.
+A speed reading may arrive before its timestamp is eligible. Keep the rings alive through every phase.
+
+**★ Build here** · [View in context](../visual-guide.md#trace)
+
+```text
+★ push → speed [1→4, 4→0]
+★ close(3) → Trace sees 4 mph at 3, keeps 4s queued
+```
 
 ## Build in `streaming.rs`
 
-Build Feed with queues, a closed time, a lookback and a sample limit. push rejects nonfinite, late, duplicate, reversed and excess observations. close advances strictly. Retain the last reading at or before the left edge plus every later reading. Copy only the prefix through t into Trace.
+1. Define Time, Error and Feed. Store a HashMap of VecDeque<Sample>, a closed time, a lookback Duration and a capacity per channel.
+2. In push, reject nonfinite values, readings at or before the last decision, non-increasing timestamps within one channel and overflow. Fail before removing evidence.
+3. In close, advance time strictly. Pop the front while the second reading is at or before the left edge. That preserves one held value at the boundary. Copy only samples through t into the trace.
 
-For these fixtures allow one reading per second per channel, a predecessor and one future reading. Use lookback seconds + 2 slots. Duration alone cannot bound a burst. Return Full on overflow. Use a fixed set of keys.
+For our drive the longest rule spans two seconds. At most one sample per channel per second and two seconds between closes require at most three retained samples and two arrivals. Reserve five slots. A faster source needs a new bound. The test below uses a smaller queue to force overflow.
 
 ## Check your work
 
@@ -20,13 +29,13 @@ fn bounded() {
     f.push(SPEED, sample(4, 0.)).unwrap();
     assert_eq!(f.push(SPEED, sample(5, 1.)), Err(Error::Full));
     assert_eq!(f.close(sec(3)).unwrap().0[SPEED].at(sec(3)), Some(4.));
-    assert_eq!(f.push(DIST, sample(3, 1.)), Err(Error::Late));
+    assert_eq!(f.push(RED, sample(3, 1.)), Err(Error::Late));
     f.close(sec(5)).unwrap();
     assert_eq!(f.queues[SPEED].len(), 1);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin streaming`. Speed is 4 at second 3. Closing at 5 frees a slot.
+Run `cargo test -p x_stl_phases --bin streaming`. The future sample stays queued. Late observations fail.
 
 <details>
 <summary>Solution · compare after trying</summary>

@@ -1,48 +1,25 @@
-# Streaming · Compare two drivers
+# Streaming · One feed through four phases
 
-[Setup and tracks](../README.md) · [Start chapter 00](00-events.md)
+[Visual guide](../visual-guide.md) · [Setup](../README.md) · [First chapter](00-events.md)
 
-Run the same policy sets twice. A mode signal chooses the first run’s active set. Sensor guards choose the second run’s set. A standing speed check runs in both.
+Replay the same drive with a zone selector and then with independent detectors. Only the local policy set switches.
 
 ## Object map
 
 ```text
-Message::Observe(channel, sample)
-  └─ Feed::push → one VecDeque<Sample> per channel
-                          │
-Message::Evaluate(t)      │
-  └─ Feed::close(t) ◀─────┘
-           │
-           ▼
-     Trace at t
-       ├─ select(trace, t)         → read mode via fresh()
-       └─ guarded(phase, trace, t) → test one guard via point()
-                    │ choose one driver per replay
-                    ▼
-              Option<Phase>
-                    ↓
-       report(active, trace, t, entry)
-         ├─ Some → policies(phase) → two local checks
-         ├─ None → skip local checks
-         └─ always → speed-limit
-                    ↓
-             Vec<Verdict>
+Observe → Feed::push → per-channel rings
+Evaluate → Feed::close → Trace → select OR guarded
+                           └────▶ report(committed phase)
 ```
 
-Trace the decision at second 3 through each branch. The command selects Inspecting. The sensor guard keeps Transit because the speed sample stamped 4 is still in the queue.
+Write `x_stl_phases/src/bin/streaming.rs`. Each ★ marks the part to build. Use the fictional thresholds in the [route guide](../visual-guide.md#rules).
 
-## Chapters
+- [00 · Separate messages from decisions](00-events.md)
+- [01 · Keep one ring per channel](01-history.md)
+- [02 · Let one zone signal request a phase](02-selector.md)
+- [03 · Use a different detector on each edge](03-guards.md)
+- [04 · Read across an entry boundary](04-windows.md)
+- [04b · Select the local set and append the standing check](04b-policies.md)
+- [05 · Drive the loop twice](05-replay.md)
 
-Write `x_stl_phases/src/bin/streaming.rs`. Run commands from the workspace root.
-
-- [00 · Separate arrival from evaluation](00-events.md)
-- [01 · Bound arrivals and take a trace snapshot](01-history.md)
-- [02 · Select a phase with one signal](02-selector.md)
-- [03 · Give each phase a guard](03-guards.md)
-- [04 · Size history for a held guard](04-windows.md)
-- [04b · Share policy sets across drivers](04b-policies.md)
-- [05 · Replay both drivers](05-replay.md)
-
-[Completed example](complete.md)
-
-[Further exercises](further.md)
+[Folded complete example](complete.md) · [Further exercises](further.md)

@@ -1,23 +1,31 @@
-# 05 · Build a guard as a formula
+# 05 · Express the red-light rule
 
 [Back](04-history.md) · [Chapters](README.md) · [Next](06-rules.md)
 
-Inspection requires distance below 3 and speed below 1. The syntax tree can express that before a phase machine exists.
+For this exercise, stopping means speed below 0.5 mph. A clear light also satisfies the rule.
+
+**★ Build here** · [View in context](../visual-guide.md#rules)
+
+```text
+★ red_stop() → Formula::Or
+                 ├─ red < 0.5
+                 └─ speed < 0.5
+```
 
 ## Build in `foundations.rs`
 
-Bring over Op and Formula from the demo. Use Box for a single recursive child and Vec for several. Add lt(channel, bound) and ready() using And. Keep implies as the demo’s derived operation.
+Recreate Op and the recursive Formula from x_stl_demo. Keep boxed unary children, vectors for And and Or, and Duration bounds for Always and Eventually. Add implies, lt and red_stop. Use a strict positive margin. This is a synthetic rule for one instant.
 
 ## Check your work
 
 ```rust
 #[test]
 fn shape() {
-    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+    assert!(matches!(red_stop(),Formula::Or(xs) if xs.len()==2));
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. One guard contains two atomic comparisons.
+Run `cargo test -p x_stl_phases --bin foundations`. The rule contains two alternatives.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -74,8 +82,8 @@ fn lt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
-fn ready() -> Formula {
-    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+fn red_stop() -> Formula {
+    Formula::Or(vec![lt(RED, 0.5), lt(SPEED, 0.5)])
 }
 ```
 

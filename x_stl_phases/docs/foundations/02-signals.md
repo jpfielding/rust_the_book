@@ -1,14 +1,19 @@
-# 02 · Look up a held value
+# 02 · Hold the last known speed
 
 [Back](01-samples.md) · [Chapters](README.md) · [Next](03-trace.md)
 
-The encoder is silent at second 3. Its last reading still describes the interval until second 4.
+Try a small lookup test before loading the route. A stopped vehicle has a known speed of zero.
+
+**★ Build here** · [View in context](../visual-guide.md#trace)
+
+```text
+  time          0     1     2     3     4
+★ Signal::at    ·     4 ─────────────── 0
+```
 
 ## Build in `foundations.rs`
 
-Wrap `Vec<Sample>` in `Signal`. Use `partition_point` to count samples at or before `t`. If the count is zero, return `None`. Otherwise the last eligible sample is at index `count - 1`.
-
-This changes one boundary from `x_stl_demo`. Zero-order hold carries observations forward only. Before the first observation there is nothing to hold. A measured zero is still a valid `Some(0.0)`.
+Wrap Vec<Sample> in Signal. Partition sorted readings at the first timestamp after t. Return None if the prefix is empty, otherwise return its last value. Never extend the first reading backward.
 
 ## Check your work
 
@@ -25,7 +30,7 @@ fn hold() {
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. At second 0 the speed is unknown. It holds at 4 from second 1 until the reading at second 4 changes it to zero.
+Run `cargo test -p x_stl_phases --bin foundations`. Check before, on, between and after observations.
 
 <details>
 <summary>Solution · compare after trying</summary>

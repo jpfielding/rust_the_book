@@ -1,42 +1,53 @@
-# 07 · Make the first transition
+# 07 · Enter the stop-light phase
 
 [Back](06-rules.md) · [Chapters](README.md) · [Next](08-policies.md)
 
-A formula answers a question at one instant. A phase remembers the decision between instants.
+The car reaches the light while moving. Waiting for a successful stop before activating the rule would hide the violation.
+
+**★ Build here** · [View in context](../visual-guide.md#drivers)
+
+```text
+★ Town ── at_light > 0.5 ──▶ StopLight
+  red and speed are policy inputs
+```
 
 ## Build in `foundations.rs`
 
-Define Phase with Transit and Inspecting. Write advance(phase, margin) with just one legal edge. Leave `main` for the policy replay in chapter 08. Keep the formula independent of the machine.
+Define Phase with Town and StopLight. Write advance(p, tr, t) for the single edge. Keep p if the detector is absent or low.
 
 ## Check your work
 
 ```rust
 #[test]
-fn one_edge() {
-    assert_eq!(advance(Phase::Transit, 0.), Phase::Transit);
-    assert_eq!(advance(Phase::Transit, 1.), Phase::Inspecting);
+fn enter() {
+    assert_eq!(advance(Phase::Town, &street(), sec(2)), Phase::StopLight);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. A zero margin keeps Transit. A positive one starts inspection.
+Run `cargo test -p x_stl_phases --bin foundations`. At 2 the car is in StopLight even at 4 mph.
 
 <details>
 <summary>Solution · compare after trying</summary>
 
 ```rust
-#[derive(Debug, PartialEq, Copy, Clone)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
-    Transit,
-    Inspecting,
+    Town,
+    StopLight,
 }
-fn advance(p: Phase, r: f64) -> Phase {
-    if p == Phase::Transit && r > 0. {
-        Phase::Inspecting
+fn advance(p: Phase, tr: &Trace, t: DateTime<Utc>) -> Phase {
+    if p == Phase::Town
+        && tr
+            .0
+            .get("at_light")
+            .and_then(|s| s.at(t))
+            .is_some_and(|x| x > 0.5)
+    {
+        Phase::StopLight
     } else {
         p
     }
 }
-
 ```
 
 </details>

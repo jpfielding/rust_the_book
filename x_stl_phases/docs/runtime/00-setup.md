@@ -1,30 +1,33 @@
-# 00 · Name the flight signals
+# 00 · Load a reproducible drive
 
-[Object map](README.md#object-map) · [Chapters](README.md) · [Next](01-signals.md)
+[Back](README.md) · [Chapters](README.md) · [Next](01-signals.md)
 
-A GPS fix and a vertical rate can arrive in either order.
+The replay is a finite stand-in for a long-lived receiver. A message carries one reading or one clock tick.
 
-Use an enum to select six flight policy sets. At takeoff, watch taxi checks retire, departure checks activate and the standing speed window continue. Compare the flight reports from both tracks.
+**★ Build here** · [View in context](../visual-guide.md#trace)
 
-Read the [dependency setup](../README.md) first.
+```text
+★ drive() → independent observations + seven ticks
+  0   2   4   6   8   10   12 seconds
+```
 
-Reuse Streaming through 01, then bring over fresh, point, gt and held. Leave out the ground vehicle machine. Both flight tracks start with this same code.
+Reuse Streaming 00 through 04b, including its tests. Leave out 05. The drive fixture appears below.
 
 <details>
-<summary>Starting code · expand if starting here</summary>
+<summary>Starting code · reuse once before the first step</summary>
 
 ```rust
-
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
-const DIST: &str = "distance";
+const RED: &str = "red";
 const SPEED: &str = "speed";
 fn sec(n: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(n, 0).unwrap()
 }
+
 #[test]
 fn clock() {
-    assert_ne!(DIST, SPEED);
+    assert_ne!(RED, SPEED);
     assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
@@ -37,6 +40,7 @@ pub struct Sample {
 fn sample(n: i64, v: f64) -> Sample {
     Sample { t: sec(n), v }
 }
+
 #[test]
 fn timestamp() {
     let x = sample(3, 1.5);
@@ -59,6 +63,7 @@ impl Signal {
         Some(s[i - 1].v)
     }
 }
+
 #[test]
 fn hold() {
     let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
@@ -72,17 +77,26 @@ fn hold() {
 
 /// A trace is a mapping from channel names to signals.
 pub struct Trace(pub HashMap<String, Signal>);
-fn yard() -> Trace {
+fn street() -> Trace {
     Trace(HashMap::from([
-        (DIST.into(), Signal(vec![sample(3, 2.)])),
-        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+        (
+            SPEED.into(),
+            Signal(vec![sample(0, 20.), sample(1, 4.), sample(3, 0.)]),
+        ),
+        (RED.into(), Signal(vec![sample(0, 1.)])),
+        (
+            "at_light".into(),
+            Signal(vec![sample(0, 0.), sample(2, 1.)]),
+        ),
     ]))
 }
+
 #[test]
 fn independent() {
-    let tr = yard();
-    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
-    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+    let tr = street();
+    assert_eq!(tr.0[SPEED].at(sec(2)), Some(4.));
+    assert_eq!(tr.0[RED].at(sec(2)), Some(1.));
+    assert_eq!(tr.0["at_light"].at(sec(2)), Some(1.));
 }
 
 /// Returns a sorted list of all sample times in the trace that are within the given time window.
@@ -103,11 +117,12 @@ impl Trace {
         out
     }
 }
+
 #[test]
 fn union() {
     assert_eq!(
-        yard().sample_times_in_window(sec(2), sec(4)),
-        vec![sec(3), sec(4)]
+        street().sample_times_in_window(sec(0), sec(4)),
+        vec![sec(0), sec(1), sec(2), sec(3)]
     );
 }
 
@@ -162,12 +177,13 @@ fn lt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
-fn ready() -> Formula {
-    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+fn red_stop() -> Formula {
+    Formula::Or(vec![lt(RED, 0.5), lt(SPEED, 0.5)])
 }
+
 #[test]
 fn shape() {
-    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+    assert!(matches!(red_stop(),Formula::Or(xs) if xs.len()==2));
 }
 
 impl Formula {
@@ -242,11 +258,12 @@ pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Si
         .collect();
     Signal(samples)
 }
+
 #[test]
 fn margins() {
-    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
-    assert_eq!(r.at(sec(3)), Some(-3.));
-    assert_eq!(r.at(sec(4)), Some(1.));
+    let s = evaluate_along(&red_stop(), &street(), &[sec(2), sec(4)]);
+    assert_eq!(s.at(sec(2)), Some(-0.5));
+    assert_eq!(s.at(sec(4)), Some(0.5));
 }
 
 #[derive(Clone, Copy)]
@@ -261,6 +278,7 @@ fn obs(key: &'static str, n: i64, v: f64) -> Message {
 fn tick(n: i64) -> Message {
     Evaluate(sec(n))
 }
+
 #[test]
 fn separate() {
     assert!(matches!(obs(SPEED,4,0.),Observe("speed",s) if s.t==sec(4)));
@@ -327,6 +345,7 @@ impl Feed {
         Ok(tr)
     }
 }
+
 #[test]
 fn bounded() {
     let mut f = Feed::new(Duration::seconds(1), 2);
@@ -334,19 +353,49 @@ fn bounded() {
     f.push(SPEED, sample(4, 0.)).unwrap();
     assert_eq!(f.push(SPEED, sample(5, 1.)), Err(Error::Full));
     assert_eq!(f.close(sec(3)).unwrap().0[SPEED].at(sec(3)), Some(4.));
-    assert_eq!(f.push(DIST, sample(3, 1.)), Err(Error::Late));
+    assert_eq!(f.push(RED, sample(3, 1.)), Err(Error::Late));
     f.close(sec(5)).unwrap();
     assert_eq!(f.queues[SPEED].len(), 1);
 }
+
 fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
     let s = tr.0.get(key)?;
     let last = s.0.iter().rev().find(|x| x.t <= t)?;
-    let age = Duration::seconds(if key == "gs" { 10 } else { 8 });
+    let age = Duration::seconds(20);
     if t - last.t > age {
         return None;
     }
     s.at(t)
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Town,
+    StopLight,
+    Intersection,
+    Interstate,
+}
+use Phase::*;
+fn select(tr: &Trace, t: Time) -> Option<Phase> {
+    match fresh(tr, "zone", t)? {
+        0. => Some(Town),
+        1. => Some(StopLight),
+        2. => Some(Intersection),
+        3. => Some(Interstate),
+        _ => None,
+    }
+}
+
+#[test]
+fn zone() {
+    let tr = Trace(HashMap::from([(
+        "zone".into(),
+        Signal(vec![sample(2, 1.)]),
+    )]));
+    assert_eq!(select(&tr, sec(1)), None);
+    assert_eq!(select(&tr, sec(2)), Some(StopLight));
+    assert_eq!(select(&tr, sec(23)), None);
+}
+
 fn point(f: &Formula, tr: &Trace, t: Time) -> Option<f64> {
     use Formula::*;
     fn known(f: &Formula, tr: &Trace, t: Time) -> bool {
@@ -366,6 +415,22 @@ fn gt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
+fn guarded(p: Phase, tr: &Trace, t: Time) -> Option<Phase> {
+    let (f, target) = match p {
+        Town => (gt("at_light", 0.5), StopLight),
+        StopLight => (gt("inside", 0.5), Intersection),
+        Intersection => (gt("highway", 0.5), Interstate),
+        Interstate => (lt("highway", 0.5), Town),
+    };
+    Some(if point(&f, tr, t)? > 0. { target } else { p })
+}
+
+#[test]
+fn detector() {
+    assert_eq!(guarded(Town, &street(), sec(2)), Some(StopLight));
+    assert_eq!(guarded(StopLight, &street(), sec(2)), None);
+}
+
 fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Option<f64> {
     if span < Duration::zero() {
         return None;
@@ -384,39 +449,146 @@ fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Opti
     Some(r.min(point(f, tr, now)?))
 }
 
+#[test]
+fn boundary() {
+    let tr = Trace(HashMap::from([(
+        SPEED.into(),
+        Signal(vec![sample(5, 8.), sample(7, 52.)]),
+    )]));
+    let f = lt(SPEED, 70.);
+    let w = Duration::seconds(2);
+    assert_eq!(held(&f, &tr, sec(8), w, sec(0)), Some(18.));
+    assert_eq!(held(&f, &tr, sec(8), w, sec(8)), None);
+}
+
+struct Policy {
+    name: &'static str,
+    formula: Formula,
+    window: Option<Duration>,
+}
+impl Policy {
+    fn now(name: &'static str, formula: Formula) -> Self {
+        Self {
+            name,
+            formula,
+            window: None,
+        }
+    }
+    fn over(name: &'static str, formula: Formula, seconds: i64) -> Self {
+        Self {
+            name,
+            formula,
+            window: Some(Duration::seconds(seconds)),
+        }
+    }
+}
+type Verdict = (&'static str, Option<f64>);
+fn check(rule: Policy, tr: &Trace, t: Time, start: Time) -> Verdict {
+    let margin = match rule.window {
+        None => point(&rule.formula, tr, t),
+        Some(span) => held(&rule.formula, tr, t, span, start),
+    };
+    (rule.name, margin)
+}
+fn policies(p: Phase) -> Vec<Policy> {
+    match p {
+        Town => vec![Policy::now("town-speed", lt(SPEED, 25.))],
+        StopLight => vec![Policy::now("red-stop", red_stop())],
+        Intersection => vec![
+            Policy::now("clear-entry", lt(RED, 0.5)),
+            Policy::now("crossing-speed", lt(SPEED, 15.)),
+        ],
+        Interstate => vec![
+            Policy::now("highway-speed", lt(SPEED, 65.)),
+            Policy::over("approach-speed", lt(SPEED, 70.), 2),
+        ],
+    }
+}
+fn report(p: Phase, tr: &Trace, t: Time) -> Vec<Verdict> {
+    let mut rules = policies(p);
+    rules.push(Policy::now("moving-limit", lt(SPEED, 75.)));
+    rules.into_iter().map(|r| check(r, tr, t, sec(0))).collect()
+}
+
+#[test]
+fn sets() {
+    let mut tr = street();
+    tr.0.remove(RED);
+    assert_eq!(
+        report(Intersection, &tr, sec(2)),
+        vec![
+            ("clear-entry", None),
+            ("crossing-speed", Some(11.)),
+            ("moving-limit", Some(71.))
+        ]
+    );
+}
 ```
 
 </details>
 
 ## Build in `runtime.rs`
 
-Name altitude in feet, vertical rate in feet per minute and ground speed in knots. Build a fixture with altitude 120 at 10, rate 1200 at 10 and speed 150 at 11. Query at 13.
+Use the [arrival log](reference.md) to write drive() returning Vec<Message>. Insert observations before their matching deadline. Do not fill in unchanged channels.
 
 ## Check your work
 
 ```rust
 #[test]
-fn gps() {
-    assert_eq!(fresh(&departure(), GS, sec(13)), Some(150.));
-    assert_eq!(fresh(&departure(), GS, sec(22)), None);
+fn ticks() {
+    assert_eq!(
+        drive()
+            .into_iter()
+            .filter_map(|m| if let Evaluate(t) = m {
+                Some(t.timestamp())
+            } else {
+                None
+            })
+            .collect::<Vec<_>>(),
+        vec![0, 2, 4, 6, 8, 10, 12]
+    );
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin runtime`. At 13 the fix is fresh. At 22 it has expired.
+Run `cargo test -p x_stl_phases --bin runtime`. The timer runs even when the zone is silent.
 
 <details>
 <summary>Solution · compare after trying</summary>
 
 ```rust
-const ALT: &str = "alt_baro";
-const RATE: &str = "baro_rate";
-const GS: &str = "gs";
-fn departure() -> Trace {
-    Trace(HashMap::from([
-        (ALT.into(), Signal(vec![sample(10, 120.)])),
-        (RATE.into(), Signal(vec![sample(10, 1200.)])),
-        (GS.into(), Signal(vec![sample(11, 150.)])),
-    ]))
+fn drive() -> Vec<Message> {
+    vec![
+        obs(SPEED, 0, 20.),
+        obs(RED, 0, 1.),
+        obs("zone", 0, 0.),
+        obs("at_light", 0, 0.),
+        obs("inside", 0, 0.),
+        obs("highway", 0, 0.),
+        tick(0),
+        obs(SPEED, 1, 4.),
+        obs("zone", 2, 1.),
+        obs("at_light", 2, 1.),
+        tick(2),
+        obs(SPEED, 3, 0.),
+        tick(4),
+        obs(SPEED, 5, 8.),
+        obs(RED, 5, 0.),
+        obs("at_light", 5, 0.),
+        obs("zone", 6, 2.),
+        obs("inside", 6, 1.),
+        tick(6),
+        obs(SPEED, 7, 52.),
+        obs("zone", 8, 3.),
+        obs("inside", 8, 0.),
+        obs("highway", 8, 1.),
+        tick(8),
+        obs(SPEED, 9, 68.),
+        tick(10),
+        obs(SPEED, 11, 22.),
+        obs("zone", 12, 0.),
+        obs("highway", 12, 0.),
+        tick(12),
+    ]
 }
 ```
 

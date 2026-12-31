@@ -1,25 +1,35 @@
-# 03 · Join independent signals by name
+# 03 · Build the street trace
 
 [Back](02-signals.md) · [Chapters](README.md) · [Next](04-history.md)
 
-The rangefinder first speaks at 3. There is no matching encoder row to assemble.
+At second 2 only the approach detector changes. The speed reading comes from second 1.
+
+**★ Build here** · [View in context](../visual-guide.md#trace)
+
+```text
+★ street() → Trace
+              ├─ speed     0→20  1→4  3→0
+              ├─ red       0→1
+              └─ at_light  0→0   2→1
+```
 
 ## Build in `foundations.rs`
 
-Define Trace as the demo’s string-keyed map. Build yard() with distance 2 at second 3 and speed 4 then 0 at seconds 1 and 4. Query each signal at the same instant.
+Use the demo’s HashMap<String, Signal> wrapper. Build street() from the diagram. Each pair is seconds → value. Query all three channels at the same time.
 
 ## Check your work
 
 ```rust
 #[test]
 fn independent() {
-    let tr = yard();
-    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
-    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+    let tr = street();
+    assert_eq!(tr.0[SPEED].at(sec(2)), Some(4.));
+    assert_eq!(tr.0[RED].at(sec(2)), Some(1.));
+    assert_eq!(tr.0["at_light"].at(sec(2)), Some(1.));
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. Both values are available at 3 even though only distance changed.
+Run `cargo test -p x_stl_phases --bin foundations`. The future stop at 3 is invisible at 2.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -27,10 +37,17 @@ Run `cargo test -p x_stl_phases --bin foundations`. Both values are available at
 ```rust
 /// A trace is a mapping from channel names to signals.
 pub struct Trace(pub HashMap<String, Signal>);
-fn yard() -> Trace {
+fn street() -> Trace {
     Trace(HashMap::from([
-        (DIST.into(), Signal(vec![sample(3, 2.)])),
-        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+        (
+            SPEED.into(),
+            Signal(vec![sample(0, 20.), sample(1, 4.), sample(3, 0.)]),
+        ),
+        (RED.into(), Signal(vec![sample(0, 1.)])),
+        (
+            "at_light".into(),
+            Signal(vec![sample(0, 0.), sample(2, 1.)]),
+        ),
     ]))
 }
 ```

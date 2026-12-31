@@ -1,24 +1,37 @@
-# 02 · Commit one legal edge
+# 02 · Allow one legal move
 
-[Back](01-signals.md) · [Chapters](README.md) · [Next](03-hysteresis.md)
+[Back](01-signals.md) · [Chapters](README.md) · [Next](03-decision.md)
 
-Even a predicate that always passes must move only one step.
+A map fix can jump ahead. For this loop we keep the last phase on a skipped edge. A deployed system would need explicit recovery.
+
+**★ Build here** · [View in context](../visual-guide.md#model)
+
+```text
+  Route → Node::Town(State<Local>)
+★ go(Light) requires Local: To<Light> → State<Light>
+  no Local: To<Freeway> implementation
+```
 
 ## Build in `typestate.rs`
 
-In a private route module define marker types, State<P> and To<Q>. Implement To only for the eight edges in the [route](reference.md). Require P: To<Q> on consuming go. Wrap the possible states in Node and expose Flight with new, phase and advance. Dispatch once using a predicate. Try removing one To implementation and watch its call fail to compile, then restore it.
+1. In a private route module define four marker types Local, Light, Crossing and Freeway. Put only a marker inside State<P>. Keep telemetry outside it.
+2. Implement To<Q> for the four [direct edges](reference.md). Require P: To<Q> on go(self, next: Q) returning State<Q>. Consuming self prevents reuse of the old state.
+3. Wrap the four possible states in a private Node enum. Expose Route with new, phase and consuming advance. Match the node and request together. Keep the old node on every unmatched pair.
+4. Temporarily remove `impl To<Light> for Local {}`. Run the chapter test and look for E0277 at `s.go(Light)`. Restore the implementation and rerun. A runtime request for Interstate is still a valid input value. The dispatcher declines it.
 
 ## Check your work
 
 ```rust
 #[test]
-fn edge() {
-    assert_eq!(Flight::new().advance(|_| true).phase(), DepartureClimb);
-    assert_eq!(Flight::new().advance(|p| p == Cruise).phase(), Surface);
+fn edges() {
+    let r = Route::new().advance(Some(Interstate));
+    assert_eq!(r.phase(), Town);
+    let r = r.advance(Some(StopLight));
+    assert_eq!(r.advance(None).phase(), StopLight);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin typestate`. Surface can reach DepartureClimb. It cannot jump to Cruise.
+Run `cargo test -p x_stl_phases --bin typestate`. The route rejects the shortcut and accepts the adjacent move.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -26,83 +39,59 @@ Run `cargo test -p x_stl_phases --bin typestate`. Surface can reach DepartureCli
 ```rust
 mod route {
     use super::Phase;
-    pub struct State<P>(P);
-    pub trait To<Q> {}
+    struct Local;
+    struct Light;
+    struct Crossing;
+    struct Freeway;
+    struct State<P>(P);
+    trait To<Q> {}
+    impl To<Light> for Local {}
+    impl To<Crossing> for Light {}
+    impl To<Freeway> for Crossing {}
+    impl To<Local> for Freeway {}
     impl<P> State<P> {
-        fn go<Q>(self, q: Q) -> State<Q>
+        fn go<Q>(self, next: Q) -> State<Q>
         where
             P: To<Q>,
         {
-            State(q)
+            State(next)
         }
     }
-    struct Surface;
-    struct DepartureClimb;
-    struct EnrouteClimb;
-    struct Cruise;
-    struct EnrouteDescent;
-    struct TerminalApproach;
-    impl To<DepartureClimb> for Surface {}
-    impl To<EnrouteClimb> for DepartureClimb {}
-    impl To<Cruise> for EnrouteClimb {}
-    impl To<EnrouteDescent> for Cruise {}
-    impl To<TerminalApproach> for EnrouteDescent {}
-    impl To<DepartureClimb> for TerminalApproach {}
-    impl To<Surface> for TerminalApproach {}
-    impl To<TerminalApproach> for DepartureClimb {}
-    pub struct Flight(Node);
     enum Node {
-        Surface(State<Surface>),
-        DepartureClimb(State<DepartureClimb>),
-        EnrouteClimb(State<EnrouteClimb>),
-        Cruise(State<Cruise>),
-        EnrouteDescent(State<EnrouteDescent>),
-        TerminalApproach(State<TerminalApproach>),
+        Town(State<Local>),
+        StopLight(State<Light>),
+        Intersection(State<Crossing>),
+        Interstate(State<Freeway>),
     }
-    impl Flight {
+    pub struct Route(Node);
+    impl Route {
         pub fn new() -> Self {
-            Self(Node::Surface(State(Surface)))
+            Self(Node::Town(State(Local)))
         }
         pub fn phase(&self) -> Phase {
             match &self.0 {
-                Node::Surface(_) => Phase::Surface,
-                Node::DepartureClimb(_) => Phase::DepartureClimb,
-                Node::EnrouteClimb(_) => Phase::EnrouteClimb,
-                Node::Cruise(_) => Phase::Cruise,
-                Node::EnrouteDescent(_) => Phase::EnrouteDescent,
-                Node::TerminalApproach(_) => Phase::TerminalApproach,
+                Node::Town(_) => Phase::Town,
+                Node::StopLight(_) => Phase::StopLight,
+                Node::Intersection(_) => Phase::Intersection,
+                Node::Interstate(_) => Phase::Interstate,
             }
         }
-        pub fn advance(self, ok: impl Fn(Phase) -> bool) -> Self {
-            Self(match self.0 {
-                Node::Surface(s) if ok(Phase::DepartureClimb) => {
-                    Node::DepartureClimb(s.go(DepartureClimb))
+        pub fn advance(self, want: Option<Phase>) -> Self {
+            Self(match (self.0, want) {
+                (Node::Town(s), Some(Phase::StopLight)) => Node::StopLight(s.go(Light)),
+                (Node::StopLight(s), Some(Phase::Intersection)) => {
+                    Node::Intersection(s.go(Crossing))
                 }
-                Node::DepartureClimb(s) if ok(Phase::EnrouteClimb) => {
-                    Node::EnrouteClimb(s.go(EnrouteClimb))
-                }
-                Node::EnrouteClimb(s) if ok(Phase::Cruise) => Node::Cruise(s.go(Cruise)),
-                Node::Cruise(s) if ok(Phase::EnrouteDescent) => {
-                    Node::EnrouteDescent(s.go(EnrouteDescent))
-                }
-                Node::EnrouteDescent(s) if ok(Phase::TerminalApproach) => {
-                    Node::TerminalApproach(s.go(TerminalApproach))
-                }
-                Node::TerminalApproach(s) if ok(Phase::DepartureClimb) => {
-                    Node::DepartureClimb(s.go(DepartureClimb))
-                }
-                Node::TerminalApproach(s) if ok(Phase::Surface) => Node::Surface(s.go(Surface)),
-                Node::DepartureClimb(s) if ok(Phase::TerminalApproach) => {
-                    Node::TerminalApproach(s.go(TerminalApproach))
-                }
-                other => other,
+                (Node::Intersection(s), Some(Phase::Interstate)) => Node::Interstate(s.go(Freeway)),
+                (Node::Interstate(s), Some(Phase::Town)) => Node::Town(s.go(Local)),
+                (node, _) => node,
             })
         }
     }
 }
-use route::Flight;
+use route::Route;
 ```
 
 </details>
 
-[Continue →](03-hysteresis.md)
+[Continue →](03-decision.md)

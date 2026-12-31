@@ -1,24 +1,31 @@
-# Flight route
+# The town loop
 
-[Chapters](README.md) · [Target formulas](01-signals.md)
+[Chapters](README.md) · [Legal edges](../visual-guide.md#drivers) · [Policy table](../visual-guide.md#rules)
 
-The exercise starts on Surface. In source order, take the first outgoing edge whose target guard has positive margin throughout the last three seconds of this visit. Stay put if none qualify.
+## Arrival log
 
-- Surface → DepartureClimb
-- DepartureClimb → EnrouteClimb
-- EnrouteClimb → Cruise
-- Cruise → EnrouteDescent
-- EnrouteDescent → TerminalApproach
-- TerminalApproach → DepartureClimb
-- TerminalApproach → Surface
-- DepartureClimb → TerminalApproach
+Read each row left to right. Each pair is an individual observation written as channel(time, value). End each row with the indicated tick. Unlisted channels stay silent.
 
-## Policy handoffs
+| Before the tick | Tick |
+|---|---:|
+| speed(0,20), red(0,1), zone(0,0), at_light(0,0), inside(0,0), highway(0,0) | 0 |
+| speed(1,4), zone(2,1), at_light(2,1) | 2 |
+| speed(3,0) | 4 |
+| speed(5,8), red(5,0), at_light(5,0), zone(6,2), inside(6,1) | 6 |
+| speed(7,52), zone(8,3), inside(8,0), highway(8,1) | 8 |
+| speed(9,68) | 10 |
+| speed(11,22), zone(12,0), highway(12,0) | 12 |
 
-Use the [policy table](04-policies.md) after committing each transition. At 13, taxi-speed and ground-height retire. Departure-speed and climb-rate run immediately. The ten-second fleet-speed window still includes surface readings. At 53 the departure checks return for a second visit.
+## Expected reports
 
-## Replay checkpoints
+| Second | Phase | Local margins | moving-limit |
+|---:|---|---|---:|
+| 0 | Town | town-speed +5 | +55 |
+| 2 | StopLight | red-stop −0.5 | +71 |
+| 4 | StopLight | red-stop +0.5 | +75 |
+| 6 | Intersection | clear-entry +0.5, crossing-speed +7 | +67 |
+| 8 | Interstate | highway-speed +13, approach-speed +18 | +23 |
+| 10 | Interstate | highway-speed −3, approach-speed +2 | +7 |
+| 12 | Town | town-speed +3 | +53 |
 
-At 13 enter DepartureClimb. At 22 speed exceeds the active limit by 15 knots. Enter EnrouteClimb at 26, Cruise at 33, EnrouteDescent at 40 and TerminalApproach at 47. Go around at 53, resume approach at 59 and land at 65.
-
-The marker types constrain legal edges. Sensor readings and elapsed time are still checked at runtime. These thresholds are exercise data.
+Remove red(5,0) and replay. At 6 clear-entry changes to −0.5. The location and both speed checks are unchanged.

@@ -1,27 +1,36 @@
-# 02 · Select a phase with one signal
+# 02 · Let one zone signal request a phase
 
 [Back](01-history.md) · [Chapters](README.md) · [Next](03-guards.md)
 
-The operator requests Idle, Transit or Inspecting using 0, 1 or 2. A missing command cannot select a phase.
+A map matcher publishes a zone code. A missing code provides no evidence for moving.
+
+**★ Build here** · [View in context](../visual-guide.md#drivers)
+
+```text
+★ fresh(zone) → select → 0 Town       1 StopLight
+                         2 Intersection  3 Interstate
+```
 
 ## Build in `streaming.rs`
 
-Write fresh to find the last actual sample at or before t and check its age before calling at. Then decode mode with select. Invalid values return None. Use 10 seconds for GPS and 8 for other channels throughout the exercises.
+Define the four Phase variants. Implement fresh by finding the newest reading at or before t and rejecting ages over 20 seconds. Decode exactly 0 through 3 in select. Return None on unknown input. Legal edges are checked separately.
 
 ## Check your work
 
 ```rust
 #[test]
-fn command() {
-    let mut tr = yard();
-    tr.0.insert("mode".into(), Signal(vec![sample(3, 2.)]));
-    assert_eq!(select(&tr, sec(2)), None);
-    assert_eq!(select(&tr, sec(3)), Some(Inspecting));
-    assert_eq!(select(&tr, sec(12)), None);
+fn zone() {
+    let tr = Trace(HashMap::from([(
+        "zone".into(),
+        Signal(vec![sample(2, 1.)]),
+    )]));
+    assert_eq!(select(&tr, sec(1)), None);
+    assert_eq!(select(&tr, sec(2)), Some(StopLight));
+    assert_eq!(select(&tr, sec(23)), None);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin streaming`. The command works at 3, never at 2 or 12.
+Run `cargo test -p x_stl_phases --bin streaming`. A stale zone cannot select a phase.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -30,7 +39,7 @@ Run `cargo test -p x_stl_phases --bin streaming`. The command works at 3, never 
 fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
     let s = tr.0.get(key)?;
     let last = s.0.iter().rev().find(|x| x.t <= t)?;
-    let age = Duration::seconds(if key == "gs" { 10 } else { 8 });
+    let age = Duration::seconds(20);
     if t - last.t > age {
         return None;
     }
@@ -38,16 +47,18 @@ fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
-    Idle,
-    Transit,
-    Inspecting,
+    Town,
+    StopLight,
+    Intersection,
+    Interstate,
 }
 use Phase::*;
 fn select(tr: &Trace, t: Time) -> Option<Phase> {
-    match fresh(tr, "mode", t)? {
-        0. => Some(Idle),
-        1. => Some(Transit),
-        2. => Some(Inspecting),
+    match fresh(tr, "zone", t)? {
+        0. => Some(Town),
+        1. => Some(StopLight),
+        2. => Some(Intersection),
+        3. => Some(Interstate),
         _ => None,
     }
 }

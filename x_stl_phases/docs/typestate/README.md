@@ -1,48 +1,25 @@
-# Typestate · Prove each edge
+# Typestate · Restrict legal moves
 
-[Setup and tracks](../README.md) · [Start chapter 00](00-setup.md)
+[Visual guide](../visual-guide.md) · [Setup](../README.md) · [First chapter](00-setup.md)
 
-Use typed transitions to select the same six policy sets as Runtime. At takeoff, watch taxi checks retire, departure checks activate and the standing speed window continue. Compare the flight reports from both tracks.
+Keep the same feed, requests and policy evaluator. Change only the route representation. Rust checks each typed transition. The current state still depends on live data.
 
 ## Object map
 
 ```text
-Flight owns a Node holding State<P> (current phase type P)
-
-Feed::close(t) → Trace
-                  │
-                  ▼
-decide(flight, trace, t, entry) → Flight::advance(predicate)
-  │
-  ├─ guard(target) → Formula → held()  checks live evidence
-  │
-  ├─ no passing edge → retain the current Node
-  └─ passing edge    → State<P>::go(Q) → State<Q>
-                           │                 │
-                     requires P: To<Q>       ▼
-                                      Node → Flight
-                                               │ phase()
-                                               ▼
-                  report(phase, trace, t, entry)
-                      ├─ policies(phase) → two local checks
-                      └─ fleet-speed → ten-second window
-                                  ↓
-                           Vec<Verdict>
+Monitor owns Feed + Route
+  Observe  → Feed::push
+  Evaluate → close → request → Route::advance → phase → report
+  Route = Node containing a State<P>
 ```
 
-For takeoff, P is Surface and Q is DepartureClimb. Rust checks that the edge exists through To<Q>. The timer and the trace determine when the guard passes.
+Write `x_stl_phases/src/bin/typestate.rs`. Each ★ marks the part to build. Use the fictional thresholds in the [route guide](../visual-guide.md#rules).
 
-## Chapters
+- [00 · Load a reproducible drive](00-setup.md)
+- [01 · Separate the driver from the route](01-signals.md)
+- [02 · Allow one legal move](02-transitions.md)
+- [03 · Decide before checking](03-decision.md)
+- [04 · Keep the feed alive through every switch](04-policies.md)
+- [05 · Cross on red and inspect the report](05-drive.md)
 
-Write `x_stl_phases/src/bin/typestate.rs`. Run commands from the workspace root.
-
-- [00 · Name the flight signals](00-setup.md)
-- [01 · Describe targets with Formula](01-signals.md)
-- [02 · Commit one legal edge](02-transitions.md)
-- [03 · Confirm on a timer](03-hysteresis.md)
-- [04 · Activate the flight policy set](04-policies.md)
-- [05 · Replay the flight](05-flight.md)
-
-[Completed example](complete.md)
-
-[Further exercises](further.md)
+[Folded complete example](complete.md) · [Further exercises](further.md) · [Route reference](reference.md)

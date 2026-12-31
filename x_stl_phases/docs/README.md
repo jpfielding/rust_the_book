@@ -1,44 +1,22 @@
-# Which policies apply right now?
+# Which traffic rules apply now?
 
-[Start Foundations](foundations/README.md) · [Original STL demo](../../x_stl_demo/src/main.rs)
+[See the drive](visual-guide.md) · [Compare the two route designs](visual-guide.md#model)
 
-A vehicle switches from travel to inspection. A range of two metres is close enough to begin inspection, but the camera needs less than 1.5 metres. The machine enters Inspecting and immediately reports a failed camera check. That is the result we want.
+A car enters a junction against a red light. Which phase should the monitor report? **Intersection.** The detector tells us where the car went. The active policy tells us what went wrong.
 
-```text
-Independent samples → Signal per channel → Trace at decision time
-                                             │
-              mode signal OR outgoing guards ┘
-                          ↓
-                   committed phase
-                          ↓
-           policies(phase) + standing checks
-                          ↓
-            evaluate each against the trace
-                          ↓
-              one named verdict per rule
-```
+## Build in stages
 
-**A guard decides whether to move. A policy measures what is happening.** Only explicit guards or the mode signal drive transitions. At each decision, commit at most one move, retire the previous set and run the destination set immediately. Retain signal history across the handoff.
+1. [Foundations](foundations/README.md) starts with the [STL demo](../../x_stl_demo/src/main.rs). Use Sample, Signal, Trace and Formula to reproduce a rolling stop.
+2. [Streaming](streaming/README.md) keeps a ring per channel and takes snapshots at decision times. Compare a single zone signal with a detector for each edge.
+3. [Runtime](runtime/README.md) turns the replay loop into a monitor accepting one message at a time. Start here if you already know the STL objects and want the smallest reusable design.
+4. [Typestate](typestate/README.md) changes the route implementation. Compare the two reports and try removing an allowed edge.
 
-| Streaming replay | Local checks | Standing check |
-|---|---|---|
-| Transit at 3, sensor driver | travel-speed +1, travel-range +8 | speed-limit +4 |
-| Inspecting at 3, mode driver | close-up −0.5, steady unknown | speed-limit +4 |
-| Inspecting at 7, both drivers | close-up −0.5, steady +0.5 | speed-limit +8 |
+## Work through a chapter
 
-A missing name means the rule was inactive. A named `None` means it ran without enough evidence. A numeric margin keeps the units of the comparison. Read each independently. The live examples use the original `Formula` tree and check availability before evaluating it.
+Use the workspace root. Check that `x_stl_phases/Cargo.toml` includes chrono. Keep your practice work when starting a new version. Use a separate file under `x_stl_phases/src/bin/` for each track.
 
-## Choose a track
+- Follow the ★ in each diagram. Add the requested functions and the visible test at file scope.
+- If you joined midway, chapter 00 has the prior track’s required code folded away. Use it once. Keep earlier chapter tests as you work.
+- Run the chapter command. Compare your version with the folded solution. The final step adds main. Each complete listing includes all the tests.
 
-1. [Foundations](foundations/README.md) builds the STL objects and [switches two named sets](foundations/08-policies.md) over a known trace.
-2. [Streaming](streaming/README.md) adds independent arrivals and [shares a policy catalog](streaming/04b-policies.md) between two drivers.
-3. [Runtime](runtime/README.md) selects [six flight sets](runtime/04-policies.md) while a standing check spans transitions.
-4. [Typestate](typestate/README.md) changes which transitions Rust permits and [replays the same reports](typestate/05-flight.md).
-
-## Prepare your practice binary
-
-From the workspace root run `cargo add chrono@0.4 -p x_stl_phases` once if chrono is missing. The demo is a separate binary crate, so its dependencies and types are local to it. Keep your existing practice work backed up before starting a fresh binary.
-
-1. Pick a track below. Work in its own file under `x_stl_phases/src/bin/`.
-2. Add each chapter’s functions and its test at file scope. Keep earlier tests. Cargo supplies the test harness until the last chapter adds main.
-3. Run the chapter check before opening the solution. Each complete listing includes its starting code and tests.
+The [arrival log and expected output](runtime/reference.md) let you check the whole drive without opening a solution.

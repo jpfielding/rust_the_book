@@ -1,25 +1,33 @@
-# 06 · Compute robustness
+# 06 · Calculate the margin
 
 [Back](05-lookup.md) · [Chapters](README.md) · [Next](07-phases.md)
 
-The smaller margin decides a conjunction. At 3, distance passes by 1 while speed fails by 3.
+The sign tells us whether the rule passes. A combined flag and speed margin has no single physical unit.
+
+**★ Build here** · [View in context](../visual-guide.md#rules)
+
+```text
+  at 2 s    red 1 → −0.5     speed 4 → −3.5
+★ Or takes max → −0.5
+★ evaluate_along → Signal of margins
+```
 
 ## Build in `foundations.rs`
 
-Implement Formula::robustness and evaluate_along as in the demo. Start with signed distance, then negate or fold by min and max. Always and Eventually use the sample times in [t+a, t+b]. Check the demo’s missing and empty-window conventions in the solution. Use strictly positive margins to authorize every move in this guide. Zero stays put.
+Implement Formula::robustness and evaluate_along. Use signed distance for comparisons, negate for Not, min for And and max for Or. Fold Always and Eventually over sample times with +∞ and −∞ as identities. Keep the demo’s −∞ for missing atoms here. The live track checks availability before evaluation.
 
 ## Check your work
 
 ```rust
 #[test]
 fn margins() {
-    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
-    assert_eq!(r.at(sec(3)), Some(-3.));
-    assert_eq!(r.at(sec(4)), Some(1.));
+    let s = evaluate_along(&red_stop(), &street(), &[sec(2), sec(4)]);
+    assert_eq!(s.at(sec(2)), Some(-0.5));
+    assert_eq!(s.at(sec(4)), Some(0.5));
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. The guard changes from −3 to +1.
+Run `cargo test -p x_stl_phases --bin foundations`. The speed at 4 is held from 3.
 
 <details>
 <summary>Solution · compare after trying</summary>

@@ -1,8 +1,8 @@
-# Typestate · Prove each edge · Completed example
+# Typestate · Complete town drive example
 
-[Chapters](README.md) · [All tracks](../README.md)
+[Chapters](README.md) · [Visual guide](../visual-guide.md)
 
-Run `cargo run -p x_stl_phases --bin typestate` after finishing the chapters. Eight handoffs, ending on Surface at 65.
+Run `cargo run -p x_stl_phases --bin typestate` from the workspace root after finishing the chapters. Compare all seven rows with the route reference.
 
 <details>
 <summary>Full program and tests</summary>
@@ -10,14 +10,15 @@ Run `cargo run -p x_stl_phases --bin typestate` after finishing the chapters. Ei
 ```rust
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
-const DIST: &str = "distance";
+const RED: &str = "red";
 const SPEED: &str = "speed";
 fn sec(n: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(n, 0).unwrap()
 }
+
 #[test]
 fn clock() {
-    assert_ne!(DIST, SPEED);
+    assert_ne!(RED, SPEED);
     assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
@@ -30,6 +31,7 @@ pub struct Sample {
 fn sample(n: i64, v: f64) -> Sample {
     Sample { t: sec(n), v }
 }
+
 #[test]
 fn timestamp() {
     let x = sample(3, 1.5);
@@ -52,6 +54,7 @@ impl Signal {
         Some(s[i - 1].v)
     }
 }
+
 #[test]
 fn hold() {
     let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
@@ -65,17 +68,26 @@ fn hold() {
 
 /// A trace is a mapping from channel names to signals.
 pub struct Trace(pub HashMap<String, Signal>);
-fn yard() -> Trace {
+fn street() -> Trace {
     Trace(HashMap::from([
-        (DIST.into(), Signal(vec![sample(3, 2.)])),
-        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+        (
+            SPEED.into(),
+            Signal(vec![sample(0, 20.), sample(1, 4.), sample(3, 0.)]),
+        ),
+        (RED.into(), Signal(vec![sample(0, 1.)])),
+        (
+            "at_light".into(),
+            Signal(vec![sample(0, 0.), sample(2, 1.)]),
+        ),
     ]))
 }
+
 #[test]
 fn independent() {
-    let tr = yard();
-    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
-    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+    let tr = street();
+    assert_eq!(tr.0[SPEED].at(sec(2)), Some(4.));
+    assert_eq!(tr.0[RED].at(sec(2)), Some(1.));
+    assert_eq!(tr.0["at_light"].at(sec(2)), Some(1.));
 }
 
 /// Returns a sorted list of all sample times in the trace that are within the given time window.
@@ -96,11 +108,12 @@ impl Trace {
         out
     }
 }
+
 #[test]
 fn union() {
     assert_eq!(
-        yard().sample_times_in_window(sec(2), sec(4)),
-        vec![sec(3), sec(4)]
+        street().sample_times_in_window(sec(0), sec(4)),
+        vec![sec(0), sec(1), sec(2), sec(3)]
     );
 }
 
@@ -155,12 +168,13 @@ fn lt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
-fn ready() -> Formula {
-    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+fn red_stop() -> Formula {
+    Formula::Or(vec![lt(RED, 0.5), lt(SPEED, 0.5)])
 }
+
 #[test]
 fn shape() {
-    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+    assert!(matches!(red_stop(),Formula::Or(xs) if xs.len()==2));
 }
 
 impl Formula {
@@ -235,11 +249,12 @@ pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Si
         .collect();
     Signal(samples)
 }
+
 #[test]
 fn margins() {
-    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
-    assert_eq!(r.at(sec(3)), Some(-3.));
-    assert_eq!(r.at(sec(4)), Some(1.));
+    let s = evaluate_along(&red_stop(), &street(), &[sec(2), sec(4)]);
+    assert_eq!(s.at(sec(2)), Some(-0.5));
+    assert_eq!(s.at(sec(4)), Some(0.5));
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +269,7 @@ fn obs(key: &'static str, n: i64, v: f64) -> Message {
 fn tick(n: i64) -> Message {
     Evaluate(sec(n))
 }
+
 #[test]
 fn separate() {
     assert!(matches!(obs(SPEED,4,0.),Observe("speed",s) if s.t==sec(4)));
@@ -320,6 +336,7 @@ impl Feed {
         Ok(tr)
     }
 }
+
 #[test]
 fn bounded() {
     let mut f = Feed::new(Duration::seconds(1), 2);
@@ -327,19 +344,49 @@ fn bounded() {
     f.push(SPEED, sample(4, 0.)).unwrap();
     assert_eq!(f.push(SPEED, sample(5, 1.)), Err(Error::Full));
     assert_eq!(f.close(sec(3)).unwrap().0[SPEED].at(sec(3)), Some(4.));
-    assert_eq!(f.push(DIST, sample(3, 1.)), Err(Error::Late));
+    assert_eq!(f.push(RED, sample(3, 1.)), Err(Error::Late));
     f.close(sec(5)).unwrap();
     assert_eq!(f.queues[SPEED].len(), 1);
 }
+
 fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
     let s = tr.0.get(key)?;
     let last = s.0.iter().rev().find(|x| x.t <= t)?;
-    let age = Duration::seconds(if key == "gs" { 10 } else { 8 });
+    let age = Duration::seconds(20);
     if t - last.t > age {
         return None;
     }
     s.at(t)
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Town,
+    StopLight,
+    Intersection,
+    Interstate,
+}
+use Phase::*;
+fn select(tr: &Trace, t: Time) -> Option<Phase> {
+    match fresh(tr, "zone", t)? {
+        0. => Some(Town),
+        1. => Some(StopLight),
+        2. => Some(Intersection),
+        3. => Some(Interstate),
+        _ => None,
+    }
+}
+
+#[test]
+fn zone() {
+    let tr = Trace(HashMap::from([(
+        "zone".into(),
+        Signal(vec![sample(2, 1.)]),
+    )]));
+    assert_eq!(select(&tr, sec(1)), None);
+    assert_eq!(select(&tr, sec(2)), Some(StopLight));
+    assert_eq!(select(&tr, sec(23)), None);
+}
+
 fn point(f: &Formula, tr: &Trace, t: Time) -> Option<f64> {
     use Formula::*;
     fn known(f: &Formula, tr: &Trace, t: Time) -> bool {
@@ -359,6 +406,22 @@ fn gt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
+fn guarded(p: Phase, tr: &Trace, t: Time) -> Option<Phase> {
+    let (f, target) = match p {
+        Town => (gt("at_light", 0.5), StopLight),
+        StopLight => (gt("inside", 0.5), Intersection),
+        Intersection => (gt("highway", 0.5), Interstate),
+        Interstate => (lt("highway", 0.5), Town),
+    };
+    Some(if point(&f, tr, t)? > 0. { target } else { p })
+}
+
+#[test]
+fn detector() {
+    assert_eq!(guarded(Town, &street(), sec(2)), Some(StopLight));
+    assert_eq!(guarded(StopLight, &street(), sec(2)), None);
+}
+
 fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Option<f64> {
     if span < Duration::zero() {
         return None;
@@ -377,150 +440,16 @@ fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Opti
     Some(r.min(point(f, tr, now)?))
 }
 
-const ALT: &str = "alt_baro";
-const RATE: &str = "baro_rate";
-const GS: &str = "gs";
-fn departure() -> Trace {
-    Trace(HashMap::from([
-        (ALT.into(), Signal(vec![sample(10, 120.)])),
-        (RATE.into(), Signal(vec![sample(10, 1200.)])),
-        (GS.into(), Signal(vec![sample(11, 150.)])),
-    ]))
-}
 #[test]
-fn gps() {
-    assert_eq!(fresh(&departure(), GS, sec(13)), Some(150.));
-    assert_eq!(fresh(&departure(), GS, sec(22)), None);
-}
-
-#[derive(Debug, Copy, Clone, PartialEq)]
-enum Phase {
-    Surface,
-    DepartureClimb,
-    EnrouteClimb,
-    Cruise,
-    EnrouteDescent,
-    TerminalApproach,
-}
-use Phase::*;
-fn guard(p: Phase) -> Formula {
-    use Formula::And;
-    And(match p {
-        Surface => vec![lt(ALT, 50.), lt(GS, 45.)],
-        DepartureClimb => vec![gt(ALT, 50.), lt(ALT, 10000.), gt(RATE, 250.)],
-        EnrouteClimb => vec![gt(ALT, 10000.), gt(RATE, 250.)],
-        Cruise => vec![gt(ALT, 10000.), gt(RATE, -250.), lt(RATE, 250.)],
-        EnrouteDescent => vec![gt(ALT, 10000.), lt(RATE, -250.)],
-        TerminalApproach => vec![gt(ALT, 50.), lt(ALT, 10000.), lt(RATE, 250.)],
-    })
-}
-#[test]
-fn candidate() {
-    assert!(point(&guard(DepartureClimb), &departure(), sec(13)).unwrap() > 0.);
-}
-
-mod route {
-    use super::Phase;
-    pub struct State<P>(P);
-    pub trait To<Q> {}
-    impl<P> State<P> {
-        fn go<Q>(self, q: Q) -> State<Q>
-        where
-            P: To<Q>,
-        {
-            State(q)
-        }
-    }
-    struct Surface;
-    struct DepartureClimb;
-    struct EnrouteClimb;
-    struct Cruise;
-    struct EnrouteDescent;
-    struct TerminalApproach;
-    impl To<DepartureClimb> for Surface {}
-    impl To<EnrouteClimb> for DepartureClimb {}
-    impl To<Cruise> for EnrouteClimb {}
-    impl To<EnrouteDescent> for Cruise {}
-    impl To<TerminalApproach> for EnrouteDescent {}
-    impl To<DepartureClimb> for TerminalApproach {}
-    impl To<Surface> for TerminalApproach {}
-    impl To<TerminalApproach> for DepartureClimb {}
-    pub struct Flight(Node);
-    enum Node {
-        Surface(State<Surface>),
-        DepartureClimb(State<DepartureClimb>),
-        EnrouteClimb(State<EnrouteClimb>),
-        Cruise(State<Cruise>),
-        EnrouteDescent(State<EnrouteDescent>),
-        TerminalApproach(State<TerminalApproach>),
-    }
-    impl Flight {
-        pub fn new() -> Self {
-            Self(Node::Surface(State(Surface)))
-        }
-        pub fn phase(&self) -> Phase {
-            match &self.0 {
-                Node::Surface(_) => Phase::Surface,
-                Node::DepartureClimb(_) => Phase::DepartureClimb,
-                Node::EnrouteClimb(_) => Phase::EnrouteClimb,
-                Node::Cruise(_) => Phase::Cruise,
-                Node::EnrouteDescent(_) => Phase::EnrouteDescent,
-                Node::TerminalApproach(_) => Phase::TerminalApproach,
-            }
-        }
-        pub fn advance(self, ok: impl Fn(Phase) -> bool) -> Self {
-            Self(match self.0 {
-                Node::Surface(s) if ok(Phase::DepartureClimb) => {
-                    Node::DepartureClimb(s.go(DepartureClimb))
-                }
-                Node::DepartureClimb(s) if ok(Phase::EnrouteClimb) => {
-                    Node::EnrouteClimb(s.go(EnrouteClimb))
-                }
-                Node::EnrouteClimb(s) if ok(Phase::Cruise) => Node::Cruise(s.go(Cruise)),
-                Node::Cruise(s) if ok(Phase::EnrouteDescent) => {
-                    Node::EnrouteDescent(s.go(EnrouteDescent))
-                }
-                Node::EnrouteDescent(s) if ok(Phase::TerminalApproach) => {
-                    Node::TerminalApproach(s.go(TerminalApproach))
-                }
-                Node::TerminalApproach(s) if ok(Phase::DepartureClimb) => {
-                    Node::DepartureClimb(s.go(DepartureClimb))
-                }
-                Node::TerminalApproach(s) if ok(Phase::Surface) => Node::Surface(s.go(Surface)),
-                Node::DepartureClimb(s) if ok(Phase::TerminalApproach) => {
-                    Node::TerminalApproach(s.go(TerminalApproach))
-                }
-                other => other,
-            })
-        }
-    }
-}
-use route::Flight;
-#[test]
-fn edge() {
-    assert_eq!(Flight::new().advance(|_| true).phase(), DepartureClimb);
-    assert_eq!(Flight::new().advance(|p| p == Cruise).phase(), Surface);
-}
-
-fn decide(f: Flight, tr: &Trace, t: Time, entry: &mut Time) -> Flight {
-    let before = f.phase();
-    let next =
-        f.advance(|p| held(&guard(p), tr, t, Duration::seconds(3), *entry).is_some_and(|r| r > 0.));
-    if next.phase() != before {
-        *entry = t;
-    }
-    next
-}
-#[test]
-fn timer() {
-    let mut e = sec(0);
-    let f = decide(Flight::new(), &departure(), sec(11), &mut e);
-    assert_eq!(f.phase(), Surface);
-    assert_eq!(
-        decide(f, &departure(), sec(13), &mut e).phase(),
-        DepartureClimb
-    );
-    assert_eq!(e, sec(13));
+fn boundary() {
+    let tr = Trace(HashMap::from([(
+        SPEED.into(),
+        Signal(vec![sample(5, 8.), sample(7, 52.)]),
+    )]));
+    let f = lt(SPEED, 70.);
+    let w = Duration::seconds(2);
+    assert_eq!(held(&f, &tr, sec(8), w, sec(0)), Some(18.));
+    assert_eq!(held(&f, &tr, sec(8), w, sec(8)), None);
 }
 
 struct Policy {
@@ -552,167 +481,282 @@ fn check(rule: Policy, tr: &Trace, t: Time, start: Time) -> Verdict {
     };
     (rule.name, margin)
 }
-
 fn policies(p: Phase) -> Vec<Policy> {
     match p {
-        Surface => vec![
-            Policy::now("taxi-speed", lt(GS, 45.)),
-            Policy::now("ground-height", lt(ALT, 50.)),
+        Town => vec![Policy::now("town-speed", lt(SPEED, 25.))],
+        StopLight => vec![Policy::now("red-stop", red_stop())],
+        Intersection => vec![
+            Policy::now("clear-entry", lt(RED, 0.5)),
+            Policy::now("crossing-speed", lt(SPEED, 15.)),
         ],
-        DepartureClimb => vec![
-            Policy::now("departure-speed", lt(GS, 250.)),
-            Policy::now("climb-rate", gt(RATE, 500.)),
-        ],
-        EnrouteClimb => vec![
-            Policy::now("enroute-speed", lt(GS, 500.)),
-            Policy::now("climb-ceiling", lt(RATE, 2500.)),
-        ],
-        Cruise => vec![
-            Policy::now("cruise-speed", lt(GS, 480.)),
-            Policy::now("level", Formula::And(vec![gt(RATE, -100.), lt(RATE, 100.)])),
-        ],
-        EnrouteDescent => vec![
-            Policy::now("descent-speed", lt(GS, 450.)),
-            Policy::now("sink-limit", gt(RATE, -2000.)),
-        ],
-        TerminalApproach => vec![
-            Policy::now("approach-speed", lt(GS, 250.)),
-            Policy::now("approach-sink", gt(RATE, -900.)),
+        Interstate => vec![
+            Policy::now("highway-speed", lt(SPEED, 65.)),
+            Policy::over("approach-speed", lt(SPEED, 70.), 2),
         ],
     }
 }
-fn report(p: Phase, tr: &Trace, t: Time, entry: Time) -> Vec<Verdict> {
-    let mut out: Vec<_> = policies(p)
-        .into_iter()
-        .map(|r| check(r, tr, t, entry))
-        .collect();
-    out.push(check(
-        Policy::over("fleet-speed", lt(GS, 500.), 10),
-        tr,
-        t,
-        sec(0),
-    ));
-    out
+fn report(p: Phase, tr: &Trace, t: Time) -> Vec<Verdict> {
+    let mut rules = policies(p);
+    rules.push(Policy::now("moving-limit", lt(SPEED, 75.)));
+    rules.into_iter().map(|r| check(r, tr, t, sec(0))).collect()
 }
+
 #[test]
-fn handoff() {
-    let mut tr = departure();
+fn sets() {
+    let mut tr = street();
+    tr.0.remove(RED);
     assert_eq!(
-        report(DepartureClimb, &tr, sec(13), sec(13)),
+        report(Intersection, &tr, sec(2)),
         vec![
-            ("departure-speed", Some(100.)),
-            ("climb-rate", Some(700.)),
-            ("fleet-speed", None)
+            ("clear-entry", None),
+            ("crossing-speed", Some(11.)),
+            ("moving-limit", Some(71.))
         ]
     );
-    tr.0.remove(GS);
-    assert_eq!(
-        report(DepartureClimb, &tr, sec(13), sec(13))[1],
-        ("climb-rate", Some(700.))
-    );
 }
-fn flight() -> Vec<Message> {
+
+fn drive() -> Vec<Message> {
     vec![
-        obs("gs", 0, 20.),
-        obs("alt_baro", 0, 0.),
-        obs("baro_rate", 0, 0.),
+        obs(SPEED, 0, 20.),
+        obs(RED, 0, 1.),
+        obs("zone", 0, 0.),
+        obs("at_light", 0, 0.),
+        obs("inside", 0, 0.),
+        obs("highway", 0, 0.),
         tick(0),
-        obs("gs", 6, 25.),
-        obs("alt_baro", 5, 0.),
-        obs("baro_rate", 6, 0.),
+        obs(SPEED, 1, 4.),
+        obs("zone", 2, 1.),
+        obs("at_light", 2, 1.),
+        tick(2),
+        obs(SPEED, 3, 0.),
+        tick(4),
+        obs(SPEED, 5, 8.),
+        obs(RED, 5, 0.),
+        obs("at_light", 5, 0.),
+        obs("zone", 6, 2.),
+        obs("inside", 6, 1.),
         tick(6),
-        obs("baro_rate", 10, 1200.),
-        obs("alt_baro", 10, 120.),
-        obs("gs", 10, 135.),
+        obs(SPEED, 7, 52.),
+        obs("zone", 8, 3.),
+        obs("inside", 8, 0.),
+        obs("highway", 8, 1.),
+        tick(8),
+        obs(SPEED, 9, 68.),
         tick(10),
-        obs("gs", 11, 150.),
-        tick(11),
-        tick(13),
-        obs("alt_baro", 18, 4000.),
-        obs("baro_rate", 17, 1200.),
-        obs("gs", 20, 210.),
-        tick(21),
-        obs("gs", 22, 265.),
-        tick(22),
-        obs("alt_baro", 23, 10200.),
-        obs("baro_rate", 23, 1000.),
-        tick(23),
-        tick(26),
-        obs("gs", 29, 420.),
-        obs("alt_baro", 30, 30000.),
-        obs("baro_rate", 30, 0.),
-        tick(30),
-        tick(33),
-        obs("alt_baro", 37, 25000.),
-        obs("baro_rate", 37, -1200.),
-        obs("gs", 36, 350.),
-        tick(40),
-        obs("alt_baro", 44, 8000.),
-        obs("gs", 44, 200.),
-        obs("baro_rate", 43, -700.),
-        tick(47),
-        obs("baro_rate", 50, 600.),
-        obs("alt_baro", 49, 1100.),
-        obs("gs", 50, 150.),
-        tick(53),
-        obs("baro_rate", 56, -700.),
-        obs("alt_baro", 57, 1200.),
-        obs("gs", 56, 140.),
-        tick(59),
-        obs("alt_baro", 62, 0.),
-        obs("gs", 62, 20.),
-        tick(65),
+        obs(SPEED, 11, 22.),
+        obs("zone", 12, 0.),
+        obs("highway", 12, 0.),
+        tick(12),
     ]
 }
 
-fn run() -> Result<usize, Error> {
-    let mut feed = Feed::new(Duration::seconds(10), 12);
-    let mut f = Flight::new();
-    let mut entry = sec(0);
-    let mut changes = 0;
-    for m in flight() {
-        match m {
-            Observe(k, s) => feed.push(k, s)?,
-            Evaluate(t) => {
-                let tr = feed.close(t)?;
-                let old = f.phase();
-                f = decide(f, &tr, t, &mut entry);
-                let p = f.phase();
-                if old != p {
-                    changes += 1;
-                }
-                let scores = report(p, &tr, t, entry);
-                println!("{} {p:?} {scores:?}", t.timestamp());
-                if t == sec(22) {
-                    assert_eq!(p, DepartureClimb);
-                    assert_eq!(scores[0], ("departure-speed", Some(-15.)));
-                    assert_eq!(scores[1].0, "climb-rate");
-                }
-                if t == sec(13) {
-                    assert_eq!(scores[2].0, "fleet-speed");
-                    assert!(scores[2].1.is_some());
-                }
-                if t == sec(26) {
-                    assert_eq!(
-                        scores.iter().map(|v| v.0).collect::<Vec<_>>(),
-                        vec!["enroute-speed", "climb-ceiling", "fleet-speed"]
-                    );
-                }
-                if t == sec(53) {
-                    assert_eq!(p, DepartureClimb);
-                }
-            }
+#[test]
+fn ticks() {
+    assert_eq!(
+        drive()
+            .into_iter()
+            .filter_map(|m| if let Evaluate(t) = m {
+                Some(t.timestamp())
+            } else {
+                None
+            })
+            .collect::<Vec<_>>(),
+        vec![0, 2, 4, 6, 8, 10, 12]
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Driver {
+    Zone,
+    Detectors,
+}
+impl Driver {
+    fn request(self, p: Phase, tr: &Trace, t: Time) -> Option<Phase> {
+        match self {
+            Self::Zone => select(tr, t),
+            Self::Detectors => guarded(p, tr, t),
         }
     }
-    Ok(changes)
+}
+
+#[test]
+fn requests() {
+    assert_eq!(Driver::Zone.request(Town, &street(), sec(2)), None);
+    assert_eq!(
+        Driver::Detectors.request(Town, &street(), sec(2)),
+        Some(StopLight)
+    );
+}
+
+mod route {
+    use super::Phase;
+    struct Local;
+    struct Light;
+    struct Crossing;
+    struct Freeway;
+    struct State<P>(P);
+    trait To<Q> {}
+    impl To<Light> for Local {}
+    impl To<Crossing> for Light {}
+    impl To<Freeway> for Crossing {}
+    impl To<Local> for Freeway {}
+    impl<P> State<P> {
+        fn go<Q>(self, next: Q) -> State<Q>
+        where
+            P: To<Q>,
+        {
+            State(next)
+        }
+    }
+    enum Node {
+        Town(State<Local>),
+        StopLight(State<Light>),
+        Intersection(State<Crossing>),
+        Interstate(State<Freeway>),
+    }
+    pub struct Route(Node);
+    impl Route {
+        pub fn new() -> Self {
+            Self(Node::Town(State(Local)))
+        }
+        pub fn phase(&self) -> Phase {
+            match &self.0 {
+                Node::Town(_) => Phase::Town,
+                Node::StopLight(_) => Phase::StopLight,
+                Node::Intersection(_) => Phase::Intersection,
+                Node::Interstate(_) => Phase::Interstate,
+            }
+        }
+        pub fn advance(self, want: Option<Phase>) -> Self {
+            Self(match (self.0, want) {
+                (Node::Town(s), Some(Phase::StopLight)) => Node::StopLight(s.go(Light)),
+                (Node::StopLight(s), Some(Phase::Intersection)) => {
+                    Node::Intersection(s.go(Crossing))
+                }
+                (Node::Intersection(s), Some(Phase::Interstate)) => Node::Interstate(s.go(Freeway)),
+                (Node::Interstate(s), Some(Phase::Town)) => Node::Town(s.go(Local)),
+                (node, _) => node,
+            })
+        }
+    }
+}
+use route::Route;
+
+#[test]
+fn edges() {
+    let r = Route::new().advance(Some(Interstate));
+    assert_eq!(r.phase(), Town);
+    let r = r.advance(Some(StopLight));
+    assert_eq!(r.advance(None).phase(), StopLight);
+}
+
+fn decide(route: Route, driver: Driver, tr: &Trace, t: Time) -> Route {
+    let want = driver.request(route.phase(), tr, t);
+    route.advance(want)
+}
+
+#[test]
+fn one_step() {
+    let mut tr = street();
+    tr.0.insert("inside".into(), Signal(vec![sample(2, 1.)]));
+    let r = decide(Route::new(), Driver::Detectors, &tr, sec(2));
+    assert_eq!(r.phase(), StopLight);
+}
+
+type Row = (Time, Phase, Vec<Verdict>);
+struct Monitor {
+    feed: Feed,
+    route: Route,
+    driver: Driver,
+}
+impl Monitor {
+    fn new(driver: Driver) -> Self {
+        Self {
+            feed: Feed::new(Duration::seconds(2), 5),
+            route: Route::new(),
+            driver,
+        }
+    }
+    fn accept(mut self, m: Message) -> Result<(Self, Option<Row>), Error> {
+        let row = match m {
+            Observe(k, s) => {
+                self.feed.push(k, s)?;
+                None
+            }
+            Evaluate(t) => {
+                let tr = self.feed.close(t)?;
+                self.route = decide(self.route, self.driver, &tr, t);
+                let p = self.route.phase();
+                Some((t, p, report(p, &tr, t)))
+            }
+        };
+        Ok((self, row))
+    }
+}
+
+#[test]
+fn continuous() {
+    let (m, row) = Monitor::new(Driver::Zone)
+        .accept(obs(SPEED, 0, 20.))
+        .unwrap();
+    assert!(row.is_none());
+    let (_, row) = m.accept(tick(0)).unwrap();
+    assert_eq!(row.unwrap().2[0], ("town-speed", Some(5.)));
+}
+
+fn run(driver: Driver, messages: Vec<Message>) -> Result<Vec<Row>, Error> {
+    let mut m = Monitor::new(driver);
+    let mut rows = vec![];
+    for msg in messages {
+        let (next, row) = m.accept(msg)?;
+        m = next;
+        if let Some(r) = row {
+            rows.push(r);
+        }
+    }
+    Ok(rows)
 }
 fn main() -> Result<(), Error> {
-    println!("{} changes", run()?);
+    for (t, p, v) in run(Driver::Detectors, drive())? {
+        println!("{} {p:?} {v:?}", t.timestamp());
+    }
     Ok(())
 }
+
 #[test]
-fn route_test() {
-    assert_eq!(run().unwrap(), 8);
+fn drive_test() {
+    let rows = run(Driver::Zone, drive()).unwrap();
+    assert_eq!(rows, run(Driver::Detectors, drive()).unwrap());
+    assert_eq!(
+        rows.iter().map(|r| r.1).collect::<Vec<_>>(),
+        vec![
+            Town,
+            StopLight,
+            StopLight,
+            Intersection,
+            Interstate,
+            Interstate,
+            Town
+        ]
+    );
+    assert_eq!(rows[3].2[0], ("clear-entry", Some(0.5)));
+    assert_eq!(rows[4].2[1], ("approach-speed", Some(18.)));
+    assert_eq!(rows[5].2[0], ("highway-speed", Some(-3.)));
+    let mut red = drive();
+    red.retain(|m| !matches!(m,Observe("red",s) if s.t==sec(5)));
+    let changed = run(Driver::Detectors, red).unwrap();
+    assert_eq!(
+        changed[3],
+        (
+            sec(6),
+            Intersection,
+            vec![
+                ("clear-entry", Some(-0.5)),
+                ("crossing-speed", Some(7.)),
+                ("moving-limit", Some(67.))
+            ]
+        )
+    );
 }
 ```
 

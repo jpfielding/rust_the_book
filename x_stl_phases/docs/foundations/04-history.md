@@ -1,12 +1,19 @@
-# 04 · Find the decision times
+# 04 · Collect observation times
 
 [Back](03-trace.md) · [Chapters](README.md) · [Next](05-lookup.md)
 
-A fixed clock can miss short changes. Replay the union of the observed times.
+The recorded trace can be replayed at every observed change. Live decisions will use their own timer.
+
+**★ Build here** · [View in context](../visual-guide.md#trace)
+
+```text
+  speed [0,1,3] + red [0] + at_light [0,2]
+★ sample_times_in_window → [0,1,2,3]
+```
 
 ## Build in `foundations.rs`
 
-Implement Trace::sample_times_in_window(from, to). Flatten the timestamps from every signal, filter inclusively, sort and deduplicate.
+Flatten timestamps across the map. Keep the inclusive window, sort and deduplicate.
 
 ## Check your work
 
@@ -14,13 +21,13 @@ Implement Trace::sample_times_in_window(from, to). Flatten the timestamps from e
 #[test]
 fn union() {
     assert_eq!(
-        yard().sample_times_in_window(sec(2), sec(4)),
-        vec![sec(3), sec(4)]
+        street().sample_times_in_window(sec(0), sec(4)),
+        vec![sec(0), sec(1), sec(2), sec(3)]
     );
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. The interval includes its right endpoint.
+Run `cargo test -p x_stl_phases --bin foundations`. Second 0 occurs once.
 
 <details>
 <summary>Solution · compare after trying</summary>

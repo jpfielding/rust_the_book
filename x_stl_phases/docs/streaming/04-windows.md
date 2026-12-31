@@ -1,29 +1,38 @@
-# 04 · Size history for a held guard
+# 04 · Read across an entry boundary
 
 [Back](03-guards.md) · [Chapters](README.md) · [Next](04b-policies.md)
 
-A timer can confirm a condition during silence. For a three-second hold ending at 7, include the value held at 4 even if nothing arrived there.
+The interstate approach check needs the two seconds leading up to entry. It can use speed collected while crossing.
+
+**★ Build here** · [View in context](../visual-guide.md#history)
+
+```text
+  second           5     6     7     8
+  speed            8 ───────── 52 ────
+★ held at 8              [───────────] → min(62,18)
+```
 
 ## Build in `streaming.rs`
 
-Write held(f, tr, now, span, since) for an instantaneous formula. Return None if the window predates this visit. Fold the minimum over the left edge, sample times and right edge. Probe just before each update too, so a fresh arrival cannot hide an expired interval. Chrono instants here have nanosecond resolution.
-
-This is the live counterpart of Always with offsets [−span, 0]. The demo’s sample-only Always can pass an empty window. Keep the original evaluator for replay. For these flat holds the maximum span across all phases sets Feed’s lookback.
+Write held(f, tr, now, span, since). Reject negative spans or windows starting before since. Start with point at the left edge. Take the minimum at each change and one nanosecond before it to detect a stale gap, then include now. Use the drive origin for continuous history. Compare with an entry-local window in the test.
 
 ## Check your work
 
 ```rust
 #[test]
-fn reentry() {
-    let tr = yard();
-    let w = Duration::seconds(3);
-    assert_eq!(held(&ready(), &tr, sec(7), w, sec(1)), Some(1.));
-    assert_eq!(held(&ready(), &tr, sec(7), w, sec(6)), None);
-    assert_eq!(held(&ready(), &tr, sec(6), w, sec(1)), Some(-3.));
+fn boundary() {
+    let tr = Trace(HashMap::from([(
+        SPEED.into(),
+        Signal(vec![sample(5, 8.), sample(7, 52.)]),
+    )]));
+    let f = lt(SPEED, 70.);
+    let w = Duration::seconds(2);
+    assert_eq!(held(&f, &tr, sec(8), w, sec(0)), Some(18.));
+    assert_eq!(held(&f, &tr, sec(8), w, sec(8)), None);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin streaming`. At 7 the continuous check passes. A visit beginning at 6 still lacks history.
+Run `cargo test -p x_stl_phases --bin streaming`. The same measurements give +18 with continuous history and None with a fresh visit.
 
 <details>
 <summary>Solution · compare after trying</summary>

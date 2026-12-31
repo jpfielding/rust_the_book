@@ -1,50 +1,42 @@
-# 04b · Share policy sets across drivers
+# 04b · Select the local set and append the standing check
 
 [Back](04-windows.md) · [Chapters](README.md) · [Next](05-replay.md)
 
-The phase selects a list of policies. A standing policy runs alongside that list. Each result carries the policy name so you can distinguish a retired rule (absent) from an active rule with insufficient evidence (present with `None`).
+The evaluator sees a committed phase. It never needs to know which driver chose it.
 
-## Build the evaluator
+**★ Build here** · [View in context](../visual-guide.md#rules)
 
-1. Give `Policy` a `name: &'static str`, a `formula: Formula` and a `window: Option<Duration>`. Write constructors `Policy::now(name, formula)` and `Policy::over(name, formula, seconds)`.
-2. Define `Verdict` as `(&'static str, Option<f64>)`. In `check(rule, tr, t, start)` call `point` for an instantaneous policy or `held` for a window. Keep the name even when the margin is unknown. Use instantaneous formulas inside either constructor.
-3. Implement `policies(p: Phase) -> Vec<Policy>` with one match arm per row below. This keeps the set visible in one place and lets Rust flag a missing phase. Only construct the selected row.
-4. In `report`, map the selected policies through `check` using the visit entry time. Collect every verdict in order. Append the standing check using the replay origin, `sec(0)`. A failed rule must leave the remaining checks running.
+```text
+★ Phase → policies → local checks ──┐
+  every phase → moving-limit ───────┴→ report → Vec<Verdict>
+```
 
-| Phase | First policy | Second policy |
-|---|---|---|
-| Idle | parked · speed < 0.5 | idle-range · distance < 10 |
-| Transit | travel-speed · speed < 5 | travel-range · distance < 10 |
-| Inspecting | close-up · distance < 1.5 | steady · speed < 0.5 for the last 3 seconds of this visit |
+## Build in `streaming.rs`
 
-The standing **speed-limit** checks speed < 8. Accept `Option<Phase>` in `report`. When the driver cannot decide, keep the last phase in memory, skip its local checks and still run speed-limit. Iterating over the option gives zero or one phase. Use `flat_map(policies)` to obtain its rules.
+1. Build Policy with a name, Formula and optional duration. Add now and over constructors. Define Verdict as a name and optional margin.
+2. Implement check with point or held. Use sec(0) as the earliest available time in this drive.
+3. Implement policies with one match arm per [route row](../visual-guide.md#rules). Preserve the listed order. Build only the selected set.
+4. In report append moving-limit and collect checks independently. A missing input leaves a named None. An inactive policy has no row.
 
 ## Check your work
 
 ```rust
 #[test]
 fn sets() {
-    let tr = yard();
+    let mut tr = street();
+    tr.0.remove(RED);
     assert_eq!(
-        report(Some(Inspecting), &tr, sec(4), sec(4)),
+        report(Intersection, &tr, sec(2)),
         vec![
-            ("close-up", Some(-0.5)),
-            ("steady", None),
-            ("speed-limit", Some(8.))
+            ("clear-entry", None),
+            ("crossing-speed", Some(11.)),
+            ("moving-limit", Some(71.))
         ]
-    );
-    assert_eq!(
-        report(None, &tr, sec(4), sec(4)),
-        vec![("speed-limit", Some(8.))]
-    );
-    assert_eq!(
-        report(Some(Transit), &tr, sec(1), sec(1))[1],
-        ("travel-range", None)
     );
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin streaming`. A failing camera check, a warming window and a passing standing check coexist.
+Run `cargo test -p x_stl_phases --bin streaming`. Unknown red does not hide speed checks.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -79,36 +71,24 @@ fn check(rule: Policy, tr: &Trace, t: Time, start: Time) -> Verdict {
     };
     (rule.name, margin)
 }
-
 fn policies(p: Phase) -> Vec<Policy> {
     match p {
-        Idle => vec![
-            Policy::now("parked", lt(SPEED, 0.5)),
-            Policy::now("idle-range", lt(DIST, 10.)),
+        Town => vec![Policy::now("town-speed", lt(SPEED, 25.))],
+        StopLight => vec![Policy::now("red-stop", red_stop())],
+        Intersection => vec![
+            Policy::now("clear-entry", lt(RED, 0.5)),
+            Policy::now("crossing-speed", lt(SPEED, 15.)),
         ],
-        Transit => vec![
-            Policy::now("travel-speed", lt(SPEED, 5.)),
-            Policy::now("travel-range", lt(DIST, 10.)),
-        ],
-        Inspecting => vec![
-            Policy::now("close-up", lt(DIST, 1.5)),
-            Policy::over("steady", lt(SPEED, 0.5), 3),
+        Interstate => vec![
+            Policy::now("highway-speed", lt(SPEED, 65.)),
+            Policy::over("approach-speed", lt(SPEED, 70.), 2),
         ],
     }
 }
-fn report(active: Option<Phase>, tr: &Trace, t: Time, entry: Time) -> Vec<Verdict> {
-    let mut out: Vec<_> = active
-        .into_iter()
-        .flat_map(policies)
-        .map(|r| check(r, tr, t, entry))
-        .collect();
-    out.push(check(
-        Policy::now("speed-limit", lt(SPEED, 8.)),
-        tr,
-        t,
-        sec(0),
-    ));
-    out
+fn report(p: Phase, tr: &Trace, t: Time) -> Vec<Verdict> {
+    let mut rules = policies(p);
+    rules.push(Policy::now("moving-limit", lt(SPEED, 75.)));
+    rules.into_iter().map(|r| check(r, tr, t, sec(0))).collect()
 }
 ```
 

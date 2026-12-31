@@ -1,8 +1,8 @@
-# Streaming · Compare two drivers · Completed example
+# Streaming · Complete town drive example
 
-[Chapters](README.md) · [All tracks](../README.md)
+[Chapters](README.md) · [Visual guide](../visual-guide.md)
 
-Run `cargo run -p x_stl_phases --bin streaming` after finishing the chapters. At 3 the drivers disagree. At 7 both report close-up −0.5, steady +0.5 and speed-limit +8.
+Run `cargo run -p x_stl_phases --bin streaming` from the workspace root after finishing the chapters. Both drivers take four edges. At 10 only highway-speed fails.
 
 <details>
 <summary>Full program and tests</summary>
@@ -10,14 +10,15 @@ Run `cargo run -p x_stl_phases --bin streaming` after finishing the chapters. At
 ```rust
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
-const DIST: &str = "distance";
+const RED: &str = "red";
 const SPEED: &str = "speed";
 fn sec(n: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(n, 0).unwrap()
 }
+
 #[test]
 fn clock() {
-    assert_ne!(DIST, SPEED);
+    assert_ne!(RED, SPEED);
     assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
@@ -30,6 +31,7 @@ pub struct Sample {
 fn sample(n: i64, v: f64) -> Sample {
     Sample { t: sec(n), v }
 }
+
 #[test]
 fn timestamp() {
     let x = sample(3, 1.5);
@@ -52,6 +54,7 @@ impl Signal {
         Some(s[i - 1].v)
     }
 }
+
 #[test]
 fn hold() {
     let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
@@ -65,17 +68,26 @@ fn hold() {
 
 /// A trace is a mapping from channel names to signals.
 pub struct Trace(pub HashMap<String, Signal>);
-fn yard() -> Trace {
+fn street() -> Trace {
     Trace(HashMap::from([
-        (DIST.into(), Signal(vec![sample(3, 2.)])),
-        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+        (
+            SPEED.into(),
+            Signal(vec![sample(0, 20.), sample(1, 4.), sample(3, 0.)]),
+        ),
+        (RED.into(), Signal(vec![sample(0, 1.)])),
+        (
+            "at_light".into(),
+            Signal(vec![sample(0, 0.), sample(2, 1.)]),
+        ),
     ]))
 }
+
 #[test]
 fn independent() {
-    let tr = yard();
-    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
-    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+    let tr = street();
+    assert_eq!(tr.0[SPEED].at(sec(2)), Some(4.));
+    assert_eq!(tr.0[RED].at(sec(2)), Some(1.));
+    assert_eq!(tr.0["at_light"].at(sec(2)), Some(1.));
 }
 
 /// Returns a sorted list of all sample times in the trace that are within the given time window.
@@ -96,11 +108,12 @@ impl Trace {
         out
     }
 }
+
 #[test]
 fn union() {
     assert_eq!(
-        yard().sample_times_in_window(sec(2), sec(4)),
-        vec![sec(3), sec(4)]
+        street().sample_times_in_window(sec(0), sec(4)),
+        vec![sec(0), sec(1), sec(2), sec(3)]
     );
 }
 
@@ -155,12 +168,13 @@ fn lt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
-fn ready() -> Formula {
-    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+fn red_stop() -> Formula {
+    Formula::Or(vec![lt(RED, 0.5), lt(SPEED, 0.5)])
 }
+
 #[test]
 fn shape() {
-    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+    assert!(matches!(red_stop(),Formula::Or(xs) if xs.len()==2));
 }
 
 impl Formula {
@@ -235,11 +249,12 @@ pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Si
         .collect();
     Signal(samples)
 }
+
 #[test]
 fn margins() {
-    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
-    assert_eq!(r.at(sec(3)), Some(-3.));
-    assert_eq!(r.at(sec(4)), Some(1.));
+    let s = evaluate_along(&red_stop(), &street(), &[sec(2), sec(4)]);
+    assert_eq!(s.at(sec(2)), Some(-0.5));
+    assert_eq!(s.at(sec(4)), Some(0.5));
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +269,7 @@ fn obs(key: &'static str, n: i64, v: f64) -> Message {
 fn tick(n: i64) -> Message {
     Evaluate(sec(n))
 }
+
 #[test]
 fn separate() {
     assert!(matches!(obs(SPEED,4,0.),Observe("speed",s) if s.t==sec(4)));
@@ -320,6 +336,7 @@ impl Feed {
         Ok(tr)
     }
 }
+
 #[test]
 fn bounded() {
     let mut f = Feed::new(Duration::seconds(1), 2);
@@ -327,7 +344,7 @@ fn bounded() {
     f.push(SPEED, sample(4, 0.)).unwrap();
     assert_eq!(f.push(SPEED, sample(5, 1.)), Err(Error::Full));
     assert_eq!(f.close(sec(3)).unwrap().0[SPEED].at(sec(3)), Some(4.));
-    assert_eq!(f.push(DIST, sample(3, 1.)), Err(Error::Late));
+    assert_eq!(f.push(RED, sample(3, 1.)), Err(Error::Late));
     f.close(sec(5)).unwrap();
     assert_eq!(f.queues[SPEED].len(), 1);
 }
@@ -335,7 +352,7 @@ fn bounded() {
 fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
     let s = tr.0.get(key)?;
     let last = s.0.iter().rev().find(|x| x.t <= t)?;
-    let age = Duration::seconds(if key == "gs" { 10 } else { 8 });
+    let age = Duration::seconds(20);
     if t - last.t > age {
         return None;
     }
@@ -343,26 +360,31 @@ fn fresh(tr: &Trace, key: &str, t: Time) -> Option<f64> {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
-    Idle,
-    Transit,
-    Inspecting,
+    Town,
+    StopLight,
+    Intersection,
+    Interstate,
 }
 use Phase::*;
 fn select(tr: &Trace, t: Time) -> Option<Phase> {
-    match fresh(tr, "mode", t)? {
-        0. => Some(Idle),
-        1. => Some(Transit),
-        2. => Some(Inspecting),
+    match fresh(tr, "zone", t)? {
+        0. => Some(Town),
+        1. => Some(StopLight),
+        2. => Some(Intersection),
+        3. => Some(Interstate),
         _ => None,
     }
 }
+
 #[test]
-fn command() {
-    let mut tr = yard();
-    tr.0.insert("mode".into(), Signal(vec![sample(3, 2.)]));
-    assert_eq!(select(&tr, sec(2)), None);
-    assert_eq!(select(&tr, sec(3)), Some(Inspecting));
-    assert_eq!(select(&tr, sec(12)), None);
+fn zone() {
+    let tr = Trace(HashMap::from([(
+        "zone".into(),
+        Signal(vec![sample(2, 1.)]),
+    )]));
+    assert_eq!(select(&tr, sec(1)), None);
+    assert_eq!(select(&tr, sec(2)), Some(StopLight));
+    assert_eq!(select(&tr, sec(23)), None);
 }
 
 fn point(f: &Formula, tr: &Trace, t: Time) -> Option<f64> {
@@ -385,20 +407,19 @@ fn gt(channel: &str, bound: f64) -> Formula {
     }
 }
 fn guarded(p: Phase, tr: &Trace, t: Time) -> Option<Phase> {
-    let (guard, next) = match p {
-        Idle => (gt("launch", 0.5), Transit),
-        Transit => (ready(), Inspecting),
-        Inspecting => (gt("done", 0.5), Idle),
+    let (f, target) = match p {
+        Town => (gt("at_light", 0.5), StopLight),
+        StopLight => (gt("inside", 0.5), Intersection),
+        Intersection => (gt("highway", 0.5), Interstate),
+        Interstate => (lt("highway", 0.5), Town),
     };
-    Some(if point(&guard, tr, t)? > 0. { next } else { p })
+    Some(if point(&f, tr, t)? > 0. { target } else { p })
 }
+
 #[test]
-fn one_hop() {
-    let mut tr = yard();
-    tr.0.insert("launch".into(), Signal(vec![sample(1, 1.)]));
-    assert_eq!(guarded(Idle, &tr, sec(4)), Some(Transit));
-    assert_eq!(guarded(Transit, &tr, sec(4)), Some(Inspecting));
-    assert_eq!(guarded(Inspecting, &tr, sec(4)), None);
+fn detector() {
+    assert_eq!(guarded(Town, &street(), sec(2)), Some(StopLight));
+    assert_eq!(guarded(StopLight, &street(), sec(2)), None);
 }
 
 fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Option<f64> {
@@ -418,13 +439,17 @@ fn held(f: &Formula, tr: &Trace, now: Time, span: Duration, since: Time) -> Opti
     }
     Some(r.min(point(f, tr, now)?))
 }
+
 #[test]
-fn reentry() {
-    let tr = yard();
-    let w = Duration::seconds(3);
-    assert_eq!(held(&ready(), &tr, sec(7), w, sec(1)), Some(1.));
-    assert_eq!(held(&ready(), &tr, sec(7), w, sec(6)), None);
-    assert_eq!(held(&ready(), &tr, sec(6), w, sec(1)), Some(-3.));
+fn boundary() {
+    let tr = Trace(HashMap::from([(
+        SPEED.into(),
+        Signal(vec![sample(5, 8.), sample(7, 52.)]),
+    )]));
+    let f = lt(SPEED, 70.);
+    let w = Duration::seconds(2);
+    assert_eq!(held(&f, &tr, sec(8), w, sec(0)), Some(18.));
+    assert_eq!(held(&f, &tr, sec(8), w, sec(8)), None);
 }
 
 struct Policy {
@@ -456,133 +481,123 @@ fn check(rule: Policy, tr: &Trace, t: Time, start: Time) -> Verdict {
     };
     (rule.name, margin)
 }
-
 fn policies(p: Phase) -> Vec<Policy> {
     match p {
-        Idle => vec![
-            Policy::now("parked", lt(SPEED, 0.5)),
-            Policy::now("idle-range", lt(DIST, 10.)),
+        Town => vec![Policy::now("town-speed", lt(SPEED, 25.))],
+        StopLight => vec![Policy::now("red-stop", red_stop())],
+        Intersection => vec![
+            Policy::now("clear-entry", lt(RED, 0.5)),
+            Policy::now("crossing-speed", lt(SPEED, 15.)),
         ],
-        Transit => vec![
-            Policy::now("travel-speed", lt(SPEED, 5.)),
-            Policy::now("travel-range", lt(DIST, 10.)),
-        ],
-        Inspecting => vec![
-            Policy::now("close-up", lt(DIST, 1.5)),
-            Policy::over("steady", lt(SPEED, 0.5), 3),
+        Interstate => vec![
+            Policy::now("highway-speed", lt(SPEED, 65.)),
+            Policy::over("approach-speed", lt(SPEED, 70.), 2),
         ],
     }
 }
-fn report(active: Option<Phase>, tr: &Trace, t: Time, entry: Time) -> Vec<Verdict> {
-    let mut out: Vec<_> = active
-        .into_iter()
-        .flat_map(policies)
-        .map(|r| check(r, tr, t, entry))
-        .collect();
-    out.push(check(
-        Policy::now("speed-limit", lt(SPEED, 8.)),
-        tr,
-        t,
-        sec(0),
-    ));
-    out
+fn report(p: Phase, tr: &Trace, t: Time) -> Vec<Verdict> {
+    let mut rules = policies(p);
+    rules.push(Policy::now("moving-limit", lt(SPEED, 75.)));
+    rules.into_iter().map(|r| check(r, tr, t, sec(0))).collect()
 }
+
 #[test]
 fn sets() {
-    let tr = yard();
+    let mut tr = street();
+    tr.0.remove(RED);
     assert_eq!(
-        report(Some(Inspecting), &tr, sec(4), sec(4)),
+        report(Intersection, &tr, sec(2)),
         vec![
-            ("close-up", Some(-0.5)),
-            ("steady", None),
-            ("speed-limit", Some(8.))
+            ("clear-entry", None),
+            ("crossing-speed", Some(11.)),
+            ("moving-limit", Some(71.))
         ]
     );
-    assert_eq!(
-        report(None, &tr, sec(4), sec(4)),
-        vec![("speed-limit", Some(8.))]
-    );
-    assert_eq!(
-        report(Some(Transit), &tr, sec(1), sec(1))[1],
-        ("travel-range", None)
-    );
 }
-fn replay(command: bool) -> Result<Vec<(Time, Phase, Vec<Verdict>)>, Error> {
-    let span = Duration::seconds(3);
-    let mut feed = Feed::new(span, 5);
-    let mut p = Idle;
-    let mut since = sec(0);
-    let mut out = vec![];
-    for m in [
-        obs("launch", 1, 1.),
-        obs("mode", 1, 1.),
+
+fn drive() -> Vec<Message> {
+    vec![
+        obs(SPEED, 0, 20.),
+        obs(RED, 0, 1.),
+        obs("zone", 0, 0.),
+        obs("at_light", 0, 0.),
+        obs("inside", 0, 0.),
+        obs("highway", 0, 0.),
+        tick(0),
         obs(SPEED, 1, 4.),
-        tick(1),
-        obs(SPEED, 4, 0.),
-        obs(DIST, 3, 2.),
-        obs("mode", 3, 2.),
-        tick(3),
+        obs("zone", 2, 1.),
+        obs("at_light", 2, 1.),
+        tick(2),
+        obs(SPEED, 3, 0.),
         tick(4),
-        obs("done", 5, 0.),
-        tick(7),
-    ] {
+        obs(SPEED, 5, 8.),
+        obs(RED, 5, 0.),
+        obs("at_light", 5, 0.),
+        obs("zone", 6, 2.),
+        obs("inside", 6, 1.),
+        tick(6),
+        obs(SPEED, 7, 52.),
+        obs("zone", 8, 3.),
+        obs("inside", 8, 0.),
+        obs("highway", 8, 1.),
+        tick(8),
+        obs(SPEED, 9, 68.),
+        tick(10),
+        obs(SPEED, 11, 22.),
+        obs("zone", 12, 0.),
+        obs("highway", 12, 0.),
+        tick(12),
+    ]
+}
+
+fn advance(p: Phase, want: Option<Phase>) -> Phase {
+    let next = match p {
+        Town => StopLight,
+        StopLight => Intersection,
+        Intersection => Interstate,
+        Interstate => Town,
+    };
+    if want == Some(next) { next } else { p }
+}
+fn replay(zone: bool) -> Result<Vec<(Time, Phase, Vec<Verdict>)>, Error> {
+    let mut feed = Feed::new(Duration::seconds(2), 5);
+    let mut p = Town;
+    let mut rows = vec![];
+    for m in drive() {
         match m {
             Observe(k, s) => feed.push(k, s)?,
             Evaluate(t) => {
                 let tr = feed.close(t)?;
-                let next = if command {
+                let want = if zone {
                     select(&tr, t)
                 } else {
                     guarded(p, &tr, t)
                 };
-                if let Some(target) = next {
-                    if p != target {
-                        p = target;
-                        since = t;
-                    }
-                }
-                out.push((t, p, report(next, &tr, t, since)));
+                p = advance(p, want);
+                rows.push((t, p, report(p, &tr, t)));
             }
         }
     }
-    Ok(out)
+    Ok(rows)
 }
 fn main() -> Result<(), Error> {
-    for command in [true, false] {
-        println!("command={command} {:?}", replay(command)?);
+    for zone in [true, false] {
+        for (t, p, v) in replay(zone)? {
+            println!("{} {p:?} {v:?}", t.timestamp());
+        }
     }
     Ok(())
 }
+
 #[test]
 fn compare() {
-    let a = replay(true).unwrap();
-    let b = replay(false).unwrap();
-    assert_eq!(
-        a[1],
-        (
-            sec(3),
-            Inspecting,
-            vec![
-                ("close-up", Some(-0.5)),
-                ("steady", None),
-                ("speed-limit", Some(4.))
-            ]
-        )
-    );
-    assert_eq!(
-        b[1],
-        (
-            sec(3),
-            Transit,
-            vec![
-                ("travel-speed", Some(1.)),
-                ("travel-range", Some(8.)),
-                ("speed-limit", Some(4.))
-            ]
-        )
-    );
-    assert_eq!(a[3], b[3]);
-    assert_eq!(a[3].2[1], ("steady", Some(0.5)));
+    let rows = replay(true).unwrap();
+    assert_eq!(rows, replay(false).unwrap());
+    assert_eq!(advance(Town, Some(Interstate)), Town);
+    assert_eq!(rows[1].2[0], ("red-stop", Some(-0.5)));
+    assert_eq!(rows[4].2[1], ("approach-speed", Some(18.)));
+    assert_eq!(rows[5].2[0], ("highway-speed", Some(-3.)));
+    assert_eq!(rows[6].1, Town);
 }
 ```
 

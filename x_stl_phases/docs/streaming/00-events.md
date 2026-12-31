@@ -1,30 +1,33 @@
-# 00 · Separate arrival from evaluation
+# 00 · Separate messages from decisions
 
-[Object map](README.md#object-map) · [Chapters](README.md) · [Next](01-history.md)
+[Back](README.md) · [Chapters](README.md) · [Next](01-history.md)
 
-A producer can run ahead. The decision at 3 must exclude a speed observation stamped 4.
+Readings arrive independently. A timer can request a decision during silence.
 
-Run the same policy sets twice. A mode signal chooses the first run’s active set. Sensor guards choose the second run’s set. A standing speed check runs in both.
+**★ Build here** · [View in context](../visual-guide.md#trace)
 
-Read the [dependency setup](../README.md) first.
+```text
+★ obs → Observe(channel, Sample) → push
+★ tick → Evaluate(t) → close
+```
 
-Reuse Foundations 00–06, including the tests. Leave out chapters 07 and 08. You will extend their policy model with optional margins and windows.
+Reuse Foundations 00–06. Leave the two-phase exercise behind. Keep the same Sample, Signal, Trace and Formula.
 
 <details>
-<summary>Starting code · expand if starting here</summary>
+<summary>Starting code · reuse once before the first step</summary>
 
 ```rust
-
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
-const DIST: &str = "distance";
+const RED: &str = "red";
 const SPEED: &str = "speed";
 fn sec(n: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(n, 0).unwrap()
 }
+
 #[test]
 fn clock() {
-    assert_ne!(DIST, SPEED);
+    assert_ne!(RED, SPEED);
     assert_eq!(sec(4) - sec(1), Duration::seconds(3));
 }
 
@@ -37,6 +40,7 @@ pub struct Sample {
 fn sample(n: i64, v: f64) -> Sample {
     Sample { t: sec(n), v }
 }
+
 #[test]
 fn timestamp() {
     let x = sample(3, 1.5);
@@ -59,6 +63,7 @@ impl Signal {
         Some(s[i - 1].v)
     }
 }
+
 #[test]
 fn hold() {
     let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
@@ -72,17 +77,26 @@ fn hold() {
 
 /// A trace is a mapping from channel names to signals.
 pub struct Trace(pub HashMap<String, Signal>);
-fn yard() -> Trace {
+fn street() -> Trace {
     Trace(HashMap::from([
-        (DIST.into(), Signal(vec![sample(3, 2.)])),
-        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
+        (
+            SPEED.into(),
+            Signal(vec![sample(0, 20.), sample(1, 4.), sample(3, 0.)]),
+        ),
+        (RED.into(), Signal(vec![sample(0, 1.)])),
+        (
+            "at_light".into(),
+            Signal(vec![sample(0, 0.), sample(2, 1.)]),
+        ),
     ]))
 }
+
 #[test]
 fn independent() {
-    let tr = yard();
-    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
-    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
+    let tr = street();
+    assert_eq!(tr.0[SPEED].at(sec(2)), Some(4.));
+    assert_eq!(tr.0[RED].at(sec(2)), Some(1.));
+    assert_eq!(tr.0["at_light"].at(sec(2)), Some(1.));
 }
 
 /// Returns a sorted list of all sample times in the trace that are within the given time window.
@@ -103,11 +117,12 @@ impl Trace {
         out
     }
 }
+
 #[test]
 fn union() {
     assert_eq!(
-        yard().sample_times_in_window(sec(2), sec(4)),
-        vec![sec(3), sec(4)]
+        street().sample_times_in_window(sec(0), sec(4)),
+        vec![sec(0), sec(1), sec(2), sec(3)]
     );
 }
 
@@ -162,12 +177,13 @@ fn lt(channel: &str, bound: f64) -> Formula {
         bound,
     }
 }
-fn ready() -> Formula {
-    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+fn red_stop() -> Formula {
+    Formula::Or(vec![lt(RED, 0.5), lt(SPEED, 0.5)])
 }
+
 #[test]
 fn shape() {
-    assert!(matches!(ready(),Formula::And(xs) if xs.len()==2));
+    assert!(matches!(red_stop(),Formula::Or(xs) if xs.len()==2));
 }
 
 impl Formula {
@@ -242,20 +258,20 @@ pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Si
         .collect();
     Signal(samples)
 }
+
 #[test]
 fn margins() {
-    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
-    assert_eq!(r.at(sec(3)), Some(-3.));
-    assert_eq!(r.at(sec(4)), Some(1.));
+    let s = evaluate_along(&red_stop(), &street(), &[sec(2), sec(4)]);
+    assert_eq!(s.at(sec(2)), Some(-0.5));
+    assert_eq!(s.at(sec(4)), Some(0.5));
 }
-
 ```
 
 </details>
 
 ## Build in `streaming.rs`
 
-Define Message::Observe(&'static str, Sample) and Evaluate(DateTime<Utc>). Write obs and tick helpers. Use string literals for this fixed set of producers. The Trace still owns its keys.
+Define Message, import its variants and write the obs and tick helpers. Use static channel names for the fixed producers in this exercise.
 
 ## Check your work
 
@@ -267,7 +283,7 @@ fn separate() {
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin streaming`. One observation carries one value. A timer carries none.
+Run `cargo test -p x_stl_phases --bin streaming`. A tick carries no sensor values.
 
 <details>
 <summary>Solution · compare after trying</summary>

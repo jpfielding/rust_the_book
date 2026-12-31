@@ -1,48 +1,51 @@
-# 01 · Describe targets with Formula
+# 01 · Separate the driver from the route
 
 [Back](00-setup.md) · [Chapters](README.md) · [Next](02-transitions.md)
 
-Only the outgoing edges matter. The same climb guard also handles a go-around.
+Both drivers propose a destination. The route decides whether the edge exists.
+
+**★ Build here** · [View in context](../visual-guide.md#drivers)
+
+```text
+★ Driver::Zone      → select  ─┐
+★ Driver::Detectors → guarded ─┴─▶ Option<Phase>
+```
 
 ## Build in `runtime.rs`
 
-Write a guard for each target using And, lt and gt. Split the airspace at 50 and 10,000 feet and the rate at ±250. Surface also requires speed below 45. Use positive margins only. At a threshold wait for stronger evidence.
+Define a copyable Driver enum. Dispatch request(self, phase, trace, t) to the corresponding Streaming function. Test a trace with a detector but no zone.
 
 ## Check your work
 
 ```rust
 #[test]
-fn candidate() {
-    assert!(point(&guard(DepartureClimb), &departure(), sec(13)).unwrap() > 0.);
+fn requests() {
+    assert_eq!(Driver::Zone.request(Town, &street(), sec(2)), None);
+    assert_eq!(
+        Driver::Detectors.request(Town, &street(), sec(2)),
+        Some(StopLight)
+    );
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin runtime`. Departure climb has positive margin.
+Run `cargo test -p x_stl_phases --bin runtime`. The two drivers can disagree when a source is unavailable.
 
 <details>
 <summary>Solution · compare after trying</summary>
 
 ```rust
-#[derive(Debug, Copy, Clone, PartialEq)]
-enum Phase {
-    Surface,
-    DepartureClimb,
-    EnrouteClimb,
-    Cruise,
-    EnrouteDescent,
-    TerminalApproach,
+#[derive(Clone, Copy)]
+enum Driver {
+    Zone,
+    Detectors,
 }
-use Phase::*;
-fn guard(p: Phase) -> Formula {
-    use Formula::And;
-    And(match p {
-        Surface => vec![lt(ALT, 50.), lt(GS, 45.)],
-        DepartureClimb => vec![gt(ALT, 50.), lt(ALT, 10000.), gt(RATE, 250.)],
-        EnrouteClimb => vec![gt(ALT, 10000.), gt(RATE, 250.)],
-        Cruise => vec![gt(ALT, 10000.), gt(RATE, -250.), lt(RATE, 250.)],
-        EnrouteDescent => vec![gt(ALT, 10000.), lt(RATE, -250.)],
-        TerminalApproach => vec![gt(ALT, 50.), lt(ALT, 10000.), lt(RATE, 250.)],
-    })
+impl Driver {
+    fn request(self, p: Phase, tr: &Trace, t: Time) -> Option<Phase> {
+        match self {
+            Self::Zone => select(tr, t),
+            Self::Detectors => guarded(p, tr, t),
+        }
+    }
 }
 ```
 

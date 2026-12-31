@@ -1,27 +1,31 @@
-# 03 · Give each phase a guard
+# 03 · Use a different detector on each edge
 
 [Back](02-selector.md) · [Chapters](README.md) · [Next](04-windows.md)
 
-A declared mode may disagree with the instruments. Run exactly one outgoing test per decision.
+The second driver uses the current location to choose one test. A red light is evidence for a policy, never a reason to suppress entry.
+
+**★ Build here** · [View in context](../visual-guide.md#drivers)
+
+```text
+★ Town → StopLight → Intersection → Interstate → Town
+  at_light↑    inside↑      highway↑       highway low
+```
 
 ## Build in `streaming.rs`
 
-Write point to validate every leaf of an instantaneous formula before calling robustness. Reject temporal children here. Then match the source phase to one edge. Start on launch > 0.5, inspect on ready(), return on done > 0.5. Propagate None on missing evidence.
+Write point to check every instantaneous formula leaf with fresh, then use robustness. Reject temporal children here. Add gt. In guarded match the current phase with the next detector and destination. Test flags above 0.5 for entry and highway below 0.5 for exit. Return the current phase on a known nonpositive result and None if unknown.
 
 ## Check your work
 
 ```rust
 #[test]
-fn one_hop() {
-    let mut tr = yard();
-    tr.0.insert("launch".into(), Signal(vec![sample(1, 1.)]));
-    assert_eq!(guarded(Idle, &tr, sec(4)), Some(Transit));
-    assert_eq!(guarded(Transit, &tr, sec(4)), Some(Inspecting));
-    assert_eq!(guarded(Inspecting, &tr, sec(4)), None);
+fn detector() {
+    assert_eq!(guarded(Town, &street(), sec(2)), Some(StopLight));
+    assert_eq!(guarded(StopLight, &street(), sec(2)), None);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin streaming`. Even when both guards pass, Idle advances only to Transit.
+Run `cargo test -p x_stl_phases --bin streaming`. The street fixture has no inside detector.
 
 <details>
 <summary>Solution · compare after trying</summary>
@@ -47,12 +51,13 @@ fn gt(channel: &str, bound: f64) -> Formula {
     }
 }
 fn guarded(p: Phase, tr: &Trace, t: Time) -> Option<Phase> {
-    let (guard, next) = match p {
-        Idle => (gt("launch", 0.5), Transit),
-        Transit => (ready(), Inspecting),
-        Inspecting => (gt("done", 0.5), Idle),
+    let (f, target) = match p {
+        Town => (gt("at_light", 0.5), StopLight),
+        StopLight => (gt("inside", 0.5), Intersection),
+        Intersection => (gt("highway", 0.5), Interstate),
+        Interstate => (lt("highway", 0.5), Town),
     };
-    Some(if point(&guard, tr, t)? > 0. { next } else { p })
+    Some(if point(&f, tr, t)? > 0. { target } else { p })
 }
 ```
 

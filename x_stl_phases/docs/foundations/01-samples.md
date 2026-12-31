@@ -1,12 +1,19 @@
-# 01 · Stamp one measurement
+# 01 · Stamp a reading
 
 [Back](00-channels.md) · [Chapters](README.md) · [Next](02-signals.md)
 
-Keep the channel name outside the observation. The same sample type works for metres and metres per second.
+The timestamp belongs to the measurement. The channel name belongs to the trace.
+
+**★ Build here** · [View in context](../visual-guide.md#trace)
+
+```text
+  speedometer → 4 mph at 1 s
+★ sample(1, 4.) → Sample { t, v } → Signal
+```
 
 ## Build in `foundations.rs`
 
-Declare the public Sample from the demo with fields t and v. Derive Debug, Clone and Copy. Add a fixture constructor sample(seconds, value).
+Give Sample public fields t (DateTime<Utc>) and v (f64). Derive Debug, Clone and Copy. Write sample(seconds, value) using sec.
 
 ## Check your work
 
@@ -18,7 +25,7 @@ fn timestamp() {
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin foundations`. A measurement retains its own UTC time.
+Run `cargo test -p x_stl_phases --bin foundations`. The constructor preserves the timestamp and value.
 
 <details>
 <summary>Solution · compare after trying</summary>

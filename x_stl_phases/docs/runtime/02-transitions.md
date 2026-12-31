@@ -1,53 +1,58 @@
-# 02 · Commit one legal edge
+# 02 · Allow one legal move
 
-[Back](01-signals.md) · [Chapters](README.md) · [Next](03-hysteresis.md)
+[Back](01-signals.md) · [Chapters](README.md) · [Next](03-decision.md)
 
-Even a predicate that always passes must move only one step.
+A map fix can jump ahead. For this loop we keep the last phase on a skipped edge. A deployed system would need explicit recovery.
+
+**★ Build here** · [View in context](../visual-guide.md#model)
+
+```text
+★ Route(Town) + Some(StopLight)  → Route(StopLight)
+  Route(Town) + Some(Interstate) → Route(Town)
+```
 
 ## Build in `runtime.rs`
 
-Wrap Phase in Flight. Implement new starting at Surface and phase returning the current value. Write consuming advance with one match arm per [legal edge](reference.md). Call the supplied predicate on the target. Fall through to the current phase.
+Wrap Phase in Route. Start in Town and expose phase(&self). In advance(self, want), match the current phase to its sole successor. Return the successor only on an exact request. Every other request keeps self. Use the [edge list](reference.md).
 
 ## Check your work
 
 ```rust
 #[test]
-fn edge() {
-    assert_eq!(Flight::new().advance(|_| true).phase(), DepartureClimb);
-    assert_eq!(Flight::new().advance(|p| p == Cruise).phase(), Surface);
+fn edges() {
+    let r = Route::new().advance(Some(Interstate));
+    assert_eq!(r.phase(), Town);
+    let r = r.advance(Some(StopLight));
+    assert_eq!(r.advance(None).phase(), StopLight);
 }
 ```
 
-Run `cargo test -p x_stl_phases --bin runtime`. Surface can reach DepartureClimb. It cannot jump to Cruise.
+Run `cargo test -p x_stl_phases --bin runtime`. The route rejects the shortcut and accepts the adjacent move.
 
 <details>
 <summary>Solution · compare after trying</summary>
 
 ```rust
-struct Flight(Phase);
-impl Flight {
+struct Route(Phase);
+impl Route {
     fn new() -> Self {
-        Self(Surface)
+        Self(Town)
     }
     fn phase(&self) -> Phase {
         self.0
     }
-    fn advance(self, ok: impl Fn(Phase) -> bool) -> Self {
-        Self(match self.0 {
-            Surface if ok(DepartureClimb) => DepartureClimb,
-            DepartureClimb if ok(EnrouteClimb) => EnrouteClimb,
-            EnrouteClimb if ok(Cruise) => Cruise,
-            Cruise if ok(EnrouteDescent) => EnrouteDescent,
-            EnrouteDescent if ok(TerminalApproach) => TerminalApproach,
-            TerminalApproach if ok(DepartureClimb) => DepartureClimb,
-            TerminalApproach if ok(Surface) => Surface,
-            DepartureClimb if ok(TerminalApproach) => TerminalApproach,
-            p => p,
-        })
+    fn advance(self, want: Option<Phase>) -> Self {
+        let next = match self.0 {
+            Town => StopLight,
+            StopLight => Intersection,
+            Intersection => Interstate,
+            Interstate => Town,
+        };
+        if want == Some(next) { Self(next) } else { self }
     }
 }
 ```
 
 </details>
 
-[Continue →](03-hysteresis.md)
+[Continue →](03-decision.md)
