@@ -1,47 +1,37 @@
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
-
-const DIST: &str = "distance";
+const RED: &str = "red";
 const SPEED: &str = "speed";
-
-fn main() {
-    let mut p = Phase::Transit;
-    for s in evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]).0 {
-        p = advance(p, s.v);
-        println!("{} {p:?}", s.t.timestamp());
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Phase {
-    Transit,
-    Inspecting,
-}
-fn advance(p: Phase, r: f64) -> Phase {
-    if p == Phase::Transit && r > 0. {
-        Phase::Inspecting
-    } else {
-        p
-    }
-}
-
 fn sec(n: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::from_timestamp(n, 0).unwrap()
+    DateTime::from_timestamp(n, 0).unwrap()
 }
 
+#[test]
+fn clock() {
+    assert_ne!(RED, SPEED);
+    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
+}
+
+/// A sample is a timestamped value.
+#[derive(Debug, Clone, Copy)]
 pub struct Sample {
     pub t: DateTime<Utc>,
     pub v: f64,
 }
-
 fn sample(n: i64, v: f64) -> Sample {
     Sample { t: sec(n), v }
 }
 
-// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
-pub struct Signal(Vec<Sample>);
-/// Returns the value of the signal at time t, using zero-order hold semantics. If t is before the first sample, returns the value of the first sample. If t is after the last sample, returns the value of the last sample. If there are no samples, returns None.
+#[test]
+fn timestamp() {
+    let x = sample(3, 1.5);
+    assert_eq!((x.t, x.v), (sec(3), 1.5));
+}
+
+/// A signal is a sequence of samples, ordered by time. We assume zero-order hold semantics, so the value of the signal at any time t is the value of the most recent sample at or before t.
+pub struct Signal(pub Vec<Sample>);
 impl Signal {
+    /// Hold the latest value at or before t. Return None if none exists.
     pub fn at(&self, t: DateTime<Utc>) -> Option<f64> {
         let s = &self.0;
         if s.is_empty() {
@@ -49,33 +39,75 @@ impl Signal {
         }
         let i = s.partition_point(|s| s.t <= t);
         if i == 0 {
-            // zoh: if t < s.t, return None
             return None;
         }
         Some(s[i - 1].v)
     }
 }
 
-pub struct Trace(HashMap<String, Signal>);
+#[test]
+fn hold() {
+    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
+    assert_eq!(s.at(sec(0)), None);
+    assert_eq!(s.at(sec(1)), Some(4.));
+    assert_eq!(s.at(sec(3)), Some(4.));
+    assert_eq!(s.at(sec(4)), Some(0.));
+    assert_eq!(s.at(sec(5)), Some(0.));
+    assert_eq!(Signal(vec![]).at(sec(1)), None);
+}
 
+/// A trace is a mapping from channel names to signals.
+pub struct Trace(pub HashMap<String, Signal>);
+fn street() -> Trace {
+    Trace(HashMap::from([
+        (
+            SPEED.into(),
+            Signal(vec![sample(0, 20.), sample(1, 4.), sample(3, 0.)]),
+        ),
+        (RED.into(), Signal(vec![sample(0, 1.)])),
+        (
+            "at_light".into(),
+            Signal(vec![sample(0, 0.), sample(2, 1.)]),
+        ),
+    ]))
+}
+
+#[test]
+fn independent() {
+    let tr = street();
+    assert_eq!(tr.0[SPEED].at(sec(2)), Some(4.));
+    assert_eq!(tr.0[RED].at(sec(2)), Some(1.));
+    assert_eq!(tr.0["at_light"].at(sec(2)), Some(1.));
+}
+
+/// Returns a sorted list of all sample times in the trace that are within the given time window.
 impl Trace {
-    fn sample_times_in_window(
+    pub fn sample_times_in_window(
         &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
     ) -> Vec<DateTime<Utc>> {
-        let mut times: Vec<DateTime<Utc>> = self
+        let mut out: Vec<DateTime<Utc>> = self
             .0
             .values()
-            .flat_map(|sig| sig.0.iter().map(|sample| sample.t))
-            .filter(|&t| t >= start && t <= end)
+            .flat_map(|sig| sig.0.iter().map(|s| s.t))
+            .filter(|&t| t >= from && t <= to)
             .collect();
-        times.sort_unstable();
-        times.dedup();
-        times
+        out.sort();
+        out.dedup();
+        out
     }
 }
 
+#[test]
+fn union() {
+    assert_eq!(
+        street().sample_times_in_window(sec(0), sec(4)),
+        vec![sec(0), sec(1), sec(2), sec(3)]
+    );
+}
+
+/// The comparison operator for an atomic formula.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
     Gt,
@@ -84,31 +116,71 @@ pub enum Op {
     Le,
 }
 
+/// An STL formula is a closed, recursive syntax tree. The variants cover atomic
+/// comparisons, the boolean connectives (negation, conjunction, disjunction), and
+/// the bounded temporal operators (always, eventually). Implication is a derived
+/// operator built from negation and disjunction (see [`implies`]).
+///
+/// Recursive variants box their children so the enum has a finite size.
 #[derive(Clone, Debug)]
 pub enum Formula {
-    /// degenerative case
+    /// `channel op bound`, e.g. `speed > 60`.
     Atom { channel: String, op: Op, bound: f64 },
-    /// logical negation
+    /// Logical negation of a subformula.
     Not(Box<Formula>),
-    /// logical conjunction
+    /// Conjunction: satisfied iff every child is satisfied.
     And(Vec<Formula>),
-    /// logical disjunction
+    /// Disjunction: satisfied iff at least one child is satisfied.
     Or(Vec<Formula>),
-    /// temparal conjunction
+    /// `always` over the relative window `[a, b]`: the subformula must hold at
+    /// every sample time in the window.
     Always {
         a: Duration,
         b: Duration,
         f: Box<Formula>,
     },
-    // temporal disjunction
+    /// `eventually` over the relative window `[a, b]`: the subformula must hold at
+    /// some sample time in the window.
     Eventually {
         a: Duration,
         b: Duration,
         f: Box<Formula>,
     },
 }
+/// `p -> q` is equivalent to `!p || q`.
+pub fn implies(p: Formula, q: Formula) -> Formula {
+    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+}
+fn lt(channel: &str, bound: f64) -> Formula {
+    Formula::Atom {
+        channel: channel.into(),
+        op: Op::Lt,
+        bound,
+    }
+}
+fn red_stop() -> Formula {
+    Formula::Or(vec![lt(RED, 0.5), lt(SPEED, 0.5)])
+}
+
+#[test]
+fn shape() {
+    assert!(matches!(red_stop(),Formula::Or(xs) if xs.len()==2));
+}
 
 impl Formula {
+    /// The robustness of a formula at time `t` is a real number indicating how
+    /// strongly the formula is satisfied or violated there. Positive means
+    /// satisfied, negative means violated, and the magnitude is the margin.
+    ///
+    /// - **Atom**: signed distance of the signal value to the threshold. A missing
+    ///   channel or sample yields `-inf` (definitively violated).
+    /// - **Not**: negation of the child's robustness.
+    /// - **And**: minimum over the children (weakest link).
+    /// - **Or**: maximum over the children (strongest witness).
+    /// - **Always**: minimum of the subformula over the sample times in the window;
+    ///   `+inf` if the window is empty (vacuously satisfied).
+    /// - **Eventually**: maximum of the subformula over the sample times in the
+    ///   window; `-inf` if the window is empty.
     pub fn robustness(&self, tr: &Trace, t: DateTime<Utc>) -> f64 {
         match self {
             Formula::Atom { channel, op, bound } => {
@@ -124,13 +196,13 @@ impl Formula {
                 }
             }
             Formula::Not(f) => -f.robustness(tr, t),
-            Formula::And(kids) => kids
+            Formula::And(children) => children
                 .iter()
-                .map(|k| k.robustness(tr, t))
+                .map(|c| c.robustness(tr, t))
                 .fold(f64::INFINITY, f64::min),
-            Formula::Or(kids) => kids
+            Formula::Or(children) => children
                 .iter()
-                .map(|k| k.robustness(tr, t))
+                .map(|c| c.robustness(tr, t))
                 .fold(f64::NEG_INFINITY, f64::max),
             Formula::Always { a, b, f } => {
                 let times = tr.sample_times_in_window(t + *a, t + *b);
@@ -155,8 +227,8 @@ impl Formula {
         }
     }
 }
-
-/// evaluate the forumula along this trace
+/// Evaluates the robustness of the formula at all sample times in the trace, and returns a signal of the robustness
+/// values at those times.
 pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Signal {
     let samples = times
         .iter()
@@ -168,81 +240,61 @@ pub fn evaluate_along(spec: &Formula, tr: &Trace, times: &[DateTime<Utc>]) -> Si
     Signal(samples)
 }
 
-pub fn implies(p: Formula, q: Formula) -> Formula {
-    Formula::Or(vec![Formula::Not(Box::new(p)), q])
+#[test]
+fn margins() {
+    let s = evaluate_along(&red_stop(), &street(), &[sec(2), sec(4)]);
+    assert_eq!(s.at(sec(2)), Some(-0.5));
+    assert_eq!(s.at(sec(4)), Some(0.5));
 }
 
-fn lt(channel: &str, bound: f64) -> Formula {
-    Formula::Atom {
-        channel: channel.into(),
-        op: Op::Lt,
-        bound,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Town,
+    StopLight,
+}
+fn advance(p: Phase, tr: &Trace, t: DateTime<Utc>) -> Phase {
+    if p == Phase::Town
+        && tr
+            .0
+            .get("at_light")
+            .and_then(|s| s.at(t))
+            .is_some_and(|x| x > 0.5)
+    {
+        Phase::StopLight
+    } else {
+        p
     }
 }
 
-fn ready() -> Formula {
-    Formula::And(vec![lt(DIST, 3.), lt(SPEED, 1.)])
+#[test]
+fn enter() {
+    assert_eq!(advance(Phase::Town, &street(), sec(2)), Phase::StopLight);
+}
+
+fn report(p: Phase, tr: &Trace, t: DateTime<Utc>) -> Vec<(&'static str, f64)> {
+    let local = match p {
+        Phase::Town => ("town-speed", lt(SPEED, 25.)),
+        Phase::StopLight => ("red-stop", red_stop()),
+    };
+    [local, ("moving-limit", lt(SPEED, 75.))]
+        .into_iter()
+        .map(|(name, f)| (name, f.robustness(tr, t)))
+        .collect()
+}
+fn main() {
+    let tr = street();
+    let mut p = Phase::Town;
+    for n in [0, 2, 4] {
+        let t = sec(n);
+        p = advance(p, &tr, t);
+        println!("{n} {p:?} {:?}", report(p, &tr, t));
+    }
 }
 
 #[test]
-fn clock() {
-    assert_ne!(DIST, SPEED);
-    assert_eq!(sec(4) - sec(1), Duration::seconds(3));
-}
-
-#[test]
-fn timestamp() {
-    let x = sample(3, 1.5);
-    assert_eq!((x.t, x.v), (sec(3), 1.5));
-}
-
-#[test]
-fn hold() {
-    let s = Signal(vec![sample(1, 4.), sample(4, 0.)]);
-    assert_eq!(s.at(sec(0)), None);
-    assert_eq!(s.at(sec(1)), Some(4.));
-    assert_eq!(s.at(sec(2)), Some(4.));
-    assert_eq!(s.at(sec(3)), Some(4.));
-    assert_eq!(s.at(sec(4)), Some(0.));
-    assert_eq!(s.at(sec(5)), Some(0.));
-    assert_eq!(Signal(vec![]).at(sec(1)), None);
-}
-
-fn yard() -> Trace {
-    Trace(HashMap::from([
-        (DIST.into(), Signal(vec![sample(3, 2.)])),
-        (SPEED.into(), Signal(vec![sample(1, 4.), sample(4, 0.)])),
-    ]))
-}
-#[test]
-fn independent() {
-    let tr = yard();
-    assert_eq!(tr.0[DIST].at(sec(3)), Some(2.));
-    assert_eq!(tr.0[SPEED].at(sec(3)), Some(4.));
-}
-
-#[test]
-fn union() {
+fn handoff() {
     assert_eq!(
-        yard().sample_times_in_window(sec(2), sec(4)),
-        vec![sec(3), sec(4)]
+        report(Phase::StopLight, &street(), sec(2)),
+        vec![("red-stop", -0.5), ("moving-limit", 71.)]
     );
-}
-
-#[test]
-fn shape() {
-    assert!(matches!(ready(), Formula::And(xs) if xs.len()==2));
-}
-
-#[test]
-fn margins() {
-    let r = evaluate_along(&ready(), &yard(), &[sec(3), sec(4)]);
-    assert_eq!(r.at(sec(3)), Some(-3.));
-    assert_eq!(r.at(sec(4)), Some(1.));
-}
-
-#[test]
-fn one_edge() {
-    assert_eq!(advance(Phase::Transit, 0.), Phase::Transit);
-    assert_eq!(advance(Phase::Transit, 1.), Phase::Inspecting);
 }
